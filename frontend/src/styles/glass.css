@@ -1,0 +1,246 @@
+/* AURA Obsidian Site Backdrop, Glass Panels & Geometric Brand Mark */
+
+.aura-site-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: #09090b;
+  background-image: url('/assets/images/aura-background.jpg');
+  background-position: center center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+.aura-site-bg::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(7, 7, 10, 0.48);
+}
+
+/* Bright Hairline Panels over Dark Studio Canvas */
+.glass-panel {
+  position: relative;
+  background: var(--glass-dark);
+  backdrop-filter: var(--blur-panel);
+  -webkit-backdrop-filter: var(--blur-panel);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-specular-soft), var(--glass-inner-glow), var(--shadow-float);
+  border-radius: var(--radius-lg);
+}
+
+.glass-panel-elevated {
+  position: relative;
+  background: var(--glass-dark-elevated);
+  backdrop-filter: var(--blur-elevated);
+  -webkit-backdrop-filter: var(--blur-elevated);
+  border: 1px solid var(--glass-border-bright);
+  box-shadow: var(--glass-specular), var(--glass-inner-glow), var(--shadow-float);
+  border-radius: var(--radius-lg);
+}
+
+.glass-card {
+  position: relative;
+  overflow: hidden;
+  background: rgba(18, 18, 22, 0.84);
+  backdrop-filter: var(--blur-pill);
+  -webkit-backdrop-filter: var(--blur-pill);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-specular-soft), var(--shadow-card);
+  border-radius: var(--radius-md);
+  transition:
+    transform 220ms var(--ease-spring),
+    background 200ms ease,
+    border-color 200ms ease,
+    box-shadow 220ms ease;
+}
+
+.glass-card--interactive:hover {
+  transform: translateY(-2px);
+  background: var(--glass-dark-hover);
+  border-color: var(--glass-border-accent);
+  box-shadow: var(--glass-specular), 0 18px 40px rgba(0, 0, 0, 0.72);
+}
+
+.glass-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: var(--blur-pill);
+  -webkit-backdrop-filter: var(--blur-pill);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-specular-soft);
+  color: var(--text-secondary);
+  font-size: 0.81rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    transform 180ms var(--ease-spring),
+    background 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease;
+}
+
+.glass-pill:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--glass-border-bright);
+  color: var(--highlight-white);
+}
+
+.glass-pill:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.glass-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.glass-pill--active {
+  background: #f5f5f4;
+  border-color: #f5f5f4;
+  color: #0a0a0b;
+  font-weight: 600;
+}
+
+.glass-input {
+  width: 100%;
+  background: rgba(14, 14, 18, 0.88);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.88rem;
+  padding: 9px 12px;
+  outline: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background 180ms ease;
+}
+
+.glass-input:focus {
+  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(18, 18, 22, 0.96);
+  box-shadow: 0 0 0 2px rgba(240, 171, 252, 0.16);
+}
+
+.glow-hover-text {
+  transition: color 180ms ease;
+}
+
+.glow-hover-text:hover {
+  color: #ffffff;
+}
+
+.heading-cyan-highlight {
+  transition: opacity 200ms ease;
+}
+
+/* AURA Brand Emblem & Wordmark */
+.aura-logo-lockup {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.aura-logo-icon-frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.aura-logo-text-group {
+  min-width: 0;
+}
+
+.aura-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.aura-wordmark-text {
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  background: linear-gradient(90deg, #ffffff 0%, #f0abfc 56%, #ffb09b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.aura-wordmark--compact .aura-wordmark-text {
+  font-size: 0.92rem;
+}
+
+.aura-wordmark-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #f5f5f4;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.aura-logo-tagline {
+  font-size: 0.66rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aura-emblem {
+  display: block;
+  aspect-ratio: 1 / 1;
+  object-fit: contain;
+  border-radius: 22%;
+  background: #090d10;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.aura-emblem--animated {
+  transition: transform 220ms var(--ease-spring), box-shadow 220ms ease;
+}
+
+.aura-emblem--listening,
+.aura-emblem--speaking {
+  animation: orbSpeakPulse 2.4s ease-in-out infinite;
+}
+
+@keyframes orbSpeakPulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+/* Reduced Motion Accessibility */
+@media (prefers-reduced-motion: reduce) {
+  .glass-card,
+  .glass-pill {
+    transition: none !important;
+  }
+}
+
+[data-reduced-motion='true'] .typing-dot,
+[data-reduced-motion='true'] .streaming-pulse {
+  animation: none !important;
+}
+
+[data-reduced-motion='true'] * {
+  transition-duration: 0.01ms !important;
+}

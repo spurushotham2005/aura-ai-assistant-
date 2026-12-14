@@ -1,0 +1,125 @@
+"""Authenticated Pollinations AI image generation, user-scoped serving, and safe download endpoints."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query, Response
+
+from app.core.config import Settings
+from app.core.exceptions import AuraError, ResourceNotFoundError
+from app.db.auth_repository import AuthRepository
+from app.db.repository import AuraRepository
+from app.routers.deps import (
+    get_app_settings,
+    get_auth_repo,
+    get_current_user,
+    get_image_manager,
+    get_pollinations_service,
+    get_repo,
+)
+from app.schemas.image import (
+    GeneratedImageMeta,
+    ImageGenerateRequest,
+    ImageGenerateResponse,
+    ImageModelInfo,
+    ImageModelsCatalogResponse,
+)
+from app.services.image_manager import ImageGenerationManager
+from app.services.pollinations_client import (
+    CURATED_POLLINATIONS_IMAGE_MODELS,
+    PollinationsClientService,
+)
+
+router = APIRouter(prefix="/api/images", tags=["images"])
+
+
+@router.get("/models", response_model=ImageModelsCatalogResponse)
+async def list_image_models(
+    refresh: bool = False,
+    settings: Settings = Depends(get_app_settings),
+    pollinations: PollinationsClientService = Depends(get_pollinations_service),
+) -> ImageModelsCatalogResponse:
+    """Return available Pollinations image models without exposing API credentials."""
+    models = await pollinations.list_models(force_refresh=refresh)
+    err = pollinations.last_live_error
+    if not pollinations.is_configured:
+        status = "not_configured"
+        display_models = [
+            {**dict(item), "available": False, "configured": False}
+            for item in CURATED_POLLINATIONS_IMAGE_MODELS
+        ]
+    elif err and not models:
+        status = "error"
+        display_models = [
+            {**dict(item), "available": False, "configured": True}
+            for item in CURATED_POLLINATIONS_IMAGE_MODELS
+        ]
+    else:
+        status = "ready"
+        display_models = models
+
+    return ImageModelsCatalogResponse(
+        configured=pollinations.is_configured,
+        status=status,
+        default_model=settings.default_pollinations_model,
+        error=err if status == "error" else None,
+        models=[ImageModelInfo(**m) for m in display_models],
+    )
+
+
+@router.post("/generate", response_model=ImageGenerateResponse)
+async def generate_image(
+    payload: ImageGenerateRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    image_manager: ImageGenerationManager = Depends(get_image_manager),
+    repo: AuraRepository = Depends(get_repo),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+) -> ImageGenerateResponse:
+    """Generate an image via centralized ImageGenerationManager and persist in conversation history."""
+    clean_prompt = payload.prompt.strip()
+    data = await image_manager.generate_and_persist(
+        repo=repo,
+        auth_repo=auth_repo,
+        user_id=current_user["id"],
+        conversation_id=payload.conversation_id,
+        prompt=clean_prompt,
+        user_display_content=f"Generate image: {clean_prompt}",
+        model=payload.model,
+        width=payload.width,
+        height=payload.height,
+        seed=payload.seed,
+    )
+    return ImageGenerateResponse(
+        conversation_id=data["conversation_id"],
+        conversation_title=data["conversation_title"],
+        user_message=data["user_message"],
+        message=data["message"],
+        image=GeneratedImageMeta(**data["image"]),
+    )
+
+
+@router.get("/{image_id}")
+async def fetch_generated_image(
+    image_id: str,
+    download: bool = Query(default=False),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    settings: Settings = Depends(get_app_settings),
+    repo: AuraRepository = Depends(get_repo),
+) -> Response:
+    """Serve or download a user's generated image with strict owner isolation."""
+    record = await repo.get_generated_image(image_id, user_id=current_user["id"])
+    raw_path = Path(record["storage_path"]).resolve()
+    allowed_root = settings.generated_images_dir.resolve()
+
+    if allowed_root not in raw_path.parents or not raw_path.is_file():
+        raise ResourceNotFoundError("Generated image", image_id)
+
+    data = raw_path.read_bytes()
+    ext = raw_path.suffix.lstrip(".") or "png"
+    headers = {"Cache-Control": "private, max-age=86400"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="aura-image-{image_id[:8]}.{ext}"'
+    return Response(content=data, media_type=record["mime_type"], headers=headers)

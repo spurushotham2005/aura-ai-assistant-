@@ -1,0 +1,65 @@
+:root {
+  /* Ultra-Dark Obsidian Studio Canvas */
+  --bg-canvas: #09090b;
+  --bg-canvas-deep: #060608;
+  --bg-canvas-elevated: #121216;
+
+  /* Holographic Foreground Accents */
+  --accent-sky: #f0abfc;
+  --accent-sky-soft: #f5d0fe;
+  --accent-cyan: #ff6b47;
+  --accent-cyan-bright: #ffb09b;
+  --accent-cyan-deep: #ea580c;
+  --accent-ocean: #3b82f6;
+  --accent-violet: #d8b4fe;
+  --accent-violet-soft: #e9d5ff;
+  --highlight-white: rgba(250, 250, 250, 0.98);
+
+  /* Translucent Floating Glass Panels */
+  --glass-dark: rgba(14, 14, 18, 0.82);
+  --glass-dark-elevated: rgba(18, 18, 22, 0.94);
+  --glass-dark-hover: rgba(26, 26, 32, 0.92);
+  --glass-dark-smoked: rgba(10, 10, 14, 0.92);
+  --glass-user-surface: linear-gradient(
+    135deg,
+    rgba(64, 47, 181, 0.28) 0%,
+    rgba(166, 49, 145, 0.18) 65%,
+    rgba(20, 20, 24, 0.96) 100%
+  );
+
+  /* Borders & Specular Highlights */
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --glass-border-bright: rgba(255, 255, 255, 0.16);
+  --glass-border-accent: rgba(240, 171, 252, 0.48);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --glass-specular-soft: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --glass-inner-glow: inset 0 0 20px rgba(255, 255, 255, 0.02);
+
+  /* Backdrop Blur */
+  --blur-panel: blur(22px) saturate(140%);
+  --blur-elevated: blur(28px) saturate(150%);
+  --blur-pill: blur(16px) saturate(135%);
+
+  /* Shadows */
+  --shadow-float: 0 24px 68px rgba(0, 0, 0, 0.78), 0 4px 18px rgba(0, 0, 0, 0.58);
+  --shadow-card: 0 12px 34px rgba(0, 0, 0, 0.56);
+  --glow-sky: 0 0 22px rgba(240, 171, 252, 0.2);
+  --glow-cyan: 0 0 22px rgba(255, 107, 71, 0.22);
+  --glow-violet: 0 0 20px rgba(168, 85, 247, 0.2);
+
+  /* Typography */
+  --font-display: 'Manrope', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-primary: rgba(250, 250, 250, 0.97);
+  --text-secondary: rgba(212, 212, 216, 0.86);
+  --text-muted: rgba(161, 161, 170, 0.8);
+
+  /* Radii & Motion */
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-pill: 999px;
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}

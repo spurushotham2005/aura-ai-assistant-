@@ -1,0 +1,156 @@
+"""Live multi-source internet search powered by Jina Search API (https://s.jina.ai/)."""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+from typing import Any
+
+import httpx
+
+from app.core.config import Settings
+from app.core.exceptions import RateLimitExceededError, SearchNotConfiguredError
+from app.services.jina_client import JINA_SEARCH_ENDPOINT, post_jina_json
+from app.services.source_validator import (
+    extract_domain,
+    normalize_url,
+    score_source_reliability,
+    validate_citation_url,
+)
+
+_RELIABILITY_WEIGHT = {
+    "high": 0.14,
+    "standard": 0.0,
+    "low": -0.08,
+}
+
+
+class JinaSearchService:
+    """Executes real-time multi-source web searches securely via Jina Search API."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.settings = settings
+        self._transport = transport
+        self._request_times: deque[float] = deque()
+
+    @property
+    def is_configured(self) -> bool:
+        return self.settings.is_jina_configured
+
+    def _enforce_rate_limit(self) -> None:
+        now = time.monotonic()
+        cutoff = now - 60.0
+        while self._request_times and self._request_times[0] < cutoff:
+            self._request_times.popleft()
+        limit = max(1, int(self.settings.research_rate_limit_rpm))
+        if len(self._request_times) >= limit:
+            raise RateLimitExceededError(
+                f"Live web search limit ({limit} requests/min) reached. Please wait a moment and retry."
+            )
+        self._request_times.append(now)
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int | None = None,
+        search_depth: str = "basic",
+        include_raw_content: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Query Jina Search API (s.jina.ai) and return validated, deduplicated, ranked results."""
+        cleaned_query = " ".join((query or "").strip().split())
+        if not cleaned_query:
+            return []
+
+        if not self.is_configured:
+            raise SearchNotConfiguredError()
+
+        self._enforce_rate_limit()
+
+        capped_results = max(
+            1,
+            min(8, int(max_results or self.settings.max_search_results)),
+        )
+
+        extra_headers = {
+            "X-Retain-Images": "none",
+            "X-Timeout": "20",
+        }
+        if not include_raw_content:
+            # Fast SERP + snippets from s.jina.ai (~2-3s); selected top pages are read cleanly via r.jina.ai
+            extra_headers["X-Respond-With"] = "no-content"
+
+        payload = await post_jina_json(
+            endpoint_url=JINA_SEARCH_ENDPOINT,
+            payload={"q": cleaned_query[:400]},
+            settings=self.settings,
+            transport=self._transport,
+            max_retries=1,
+            extra_headers=extra_headers,
+        )
+
+        raw_results = payload.get("data")
+        if raw_results is None:
+            raw_results = payload.get("results") or []
+        if isinstance(raw_results, dict):
+            raw_results = [raw_results]
+        if not isinstance(raw_results, list):
+            raw_results = []
+
+        seen_urls: set[str] = set()
+        normalized: list[dict[str, Any]] = []
+        total = max(1, len(raw_results))
+
+        for pos, item in enumerate(raw_results):
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            if not validate_citation_url(url):
+                continue
+            norm_url = normalize_url(url)
+            if norm_url in seen_urls:
+                continue
+            seen_urls.add(norm_url)
+
+            title = " ".join(str(item.get("title") or extract_domain(url) or url).split())[:220]
+            content_text = " ".join(str(item.get("content") or "").split())[:3500]
+            desc_text = " ".join(str(item.get("description") or "").split())
+            snippet = (desc_text or content_text)[:900]
+            pub_date = str(
+                item.get("publishedTime")
+                or item.get("published_date")
+                or item.get("date")
+                or ""
+            ).strip()[:40]
+            reliability = score_source_reliability(url)
+            # Preserve Jina relevance order with modest reliability weighting
+            base_score = float(item.get("score") or (1.0 - (pos / (total + 1)) * 0.4))
+            ranked_score = base_score + _RELIABILITY_WEIGHT.get(reliability, 0.0)
+
+            normalized.append(
+                {
+                    "title": title,
+                    "url": url,
+                    "snippet": snippet,
+                    "raw_content": content_text,
+                    "content": content_text or snippet,
+                    "published_date": pub_date or None,
+                    "domain": extract_domain(url),
+                    "reliability": reliability,
+                    "score": round(ranked_score, 4),
+                    "query": cleaned_query,
+                    "provider": "jina",
+                }
+            )
+
+        normalized.sort(key=lambda r: -float(r.get("score") or 0.0))
+        return normalized[:capped_results]
+
+
+# Backwards-compatible alias for earlier imports
+TavilySearchService = JinaSearchService
