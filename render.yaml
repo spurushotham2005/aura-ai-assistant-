@@ -1,0 +1,72 @@
+databases:
+  - name: aura-ai-db
+    databaseName: aura_ai
+    user: aura_user
+    plan: free
+
+services:
+  - type: web
+    name: aura-ai-backend
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: APP_NAME
+        value: "AURA AI"
+      - key: APP_ENV
+        value: "production"
+      # Auto-wired to Render PostgreSQL internal URL.
+      # If using Supabase PostgreSQL or Render external URL, replace DATABASE_URL and set DB_SSL_MODE=require.
+      - key: DATABASE_URL
+        fromDatabase:
+          name: aura-ai-db
+          property: connectionString
+      - key: DB_SSL_MODE
+        value: "disable"
+      - key: COOKIE_SAMESITE
+        value: "none"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: AUTH_SECRET_KEY
+        generateValue: true
+      - key: FOUNDER_NAME
+        sync: false
+      - key: FOUNDER_ADMIN_EMAIL
+        sync: false
+      - key: FOUNDER_ADMIN_PASSWORD
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: "openai/gpt-oss-120b"
+      - key: ROUTER_GROQ_MODEL
+        value: "openai/gpt-oss-20b"
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: SARVAM_MODEL
+        value: "sarvam-105b"
+      - key: POLLINATIONS_API_KEY
+        sync: false
+      - key: JINA_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: "AURA AI <noreply@your-domain.com>"

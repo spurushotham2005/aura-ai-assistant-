@@ -1,4 +1,4 @@
-import { getCsrfToken } from './api';
+import { buildApiUrl, getCsrfToken } from './api';
 
 /**
  * POST + ReadableStream Server-Sent Events (SSE) consumer with AbortController,
@@ -12,7 +12,7 @@ async function streamSseEndpoint(url, payload, { signal, onEvent }) {
     headers['X-CSRF-Token'] = csrf;
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(buildApiUrl(url), {
     method: 'POST',
     credentials: 'include',
     headers,

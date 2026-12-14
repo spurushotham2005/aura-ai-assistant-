@@ -45,7 +45,8 @@ def set_auth_cookies(
     raw_refresh_token: str,
     raw_csrf_token: str,
 ) -> None:
-    secure_cookie = settings.app_env.lower() == "production"
+    samesite_policy = settings.resolved_cookie_samesite
+    secure_cookie = settings.cookie_secure
     refresh_max_age = max(3600, int(settings.refresh_session_ttl_days) * 86400)
     access_max_age = max(60, int(settings.access_session_ttl_minutes) * 60)
 
@@ -54,7 +55,7 @@ def set_auth_cookies(
         value=raw_session_token,
         max_age=access_max_age,
         httponly=True,
-        samesite="lax",
+        samesite=samesite_policy,
         secure=secure_cookie,
         path="/",
     )
@@ -63,7 +64,7 @@ def set_auth_cookies(
         value=raw_refresh_token,
         max_age=refresh_max_age,
         httponly=True,
-        samesite="lax",
+        samesite=samesite_policy,
         secure=secure_cookie,
         path="/",
     )
@@ -72,16 +73,20 @@ def set_auth_cookies(
         value=raw_csrf_token,
         max_age=refresh_max_age,
         httponly=False,
-        samesite="lax",
+        samesite=samesite_policy,
         secure=secure_cookie,
         path="/",
     )
 
 
-def clear_auth_cookies(response: Response) -> None:
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/")
-    response.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
+def clear_auth_cookies(response: Response, settings: Settings | None = None) -> None:
+    kwargs: dict[str, Any] = {"path": "/"}
+    if settings is not None:
+        kwargs["samesite"] = settings.resolved_cookie_samesite
+        kwargs["secure"] = settings.cookie_secure
+    response.delete_cookie(key=SESSION_COOKIE_NAME, **kwargs)
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, **kwargs)
+    response.delete_cookie(key=CSRF_COOKIE_NAME, **kwargs)
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -242,7 +247,7 @@ async def _try_refresh_context(
         refresh_ttl_days=settings.refresh_session_ttl_days,
     )
     if rotated is None:
-        clear_auth_cookies(response)
+        clear_auth_cookies(response, settings=settings)
         return None
     new_sess, new_refresh, new_csrf, sess_meta, user = rotated
     set_auth_cookies(

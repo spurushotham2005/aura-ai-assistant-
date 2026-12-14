@@ -379,7 +379,7 @@ export function ComposerDock({
           {attachedDocs.map((doc) => {
             const isImg =
               String(doc.mime_type || '').startsWith('image/') || IMAGE_EXT_RE.test(doc.filename || '');
-            const apiBase = import.meta.env.VITE_API_BASE || '';
+            const apiBase = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '');
             const thumbSrc = doc.previewUrl || (doc.id ? `${apiBase}/api/documents/${doc.id}/file` : '');
             if (isImg) {
               return (

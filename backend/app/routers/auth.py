@@ -188,7 +188,7 @@ async def refresh_session_tokens(
         refresh_ttl_days=settings.refresh_session_ttl_days,
     )
     if rotated is None:
-        clear_auth_cookies(response)
+        clear_auth_cookies(response, settings=settings)
         raise UnauthorizedError("Your session has expired or was revoked. Please sign in again.", code="SESSION_EXPIRED")
 
     new_sess, new_refresh, new_csrf, _sess_meta, user = rotated
@@ -847,12 +847,13 @@ async def logout(
     request: Request,
     response: Response,
     auth_repo: AuthRepository = Depends(get_auth_repo),
+    settings: Settings = Depends(get_app_settings),
 ) -> dict[str, bool]:
     raw_token = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
     raw_refresh = (request.cookies.get(REFRESH_COOKIE_NAME) or "").strip()
     if raw_token or raw_refresh:
         await auth_repo.revoke_session(raw_token, raw_refresh)
-    clear_auth_cookies(response)
+    clear_auth_cookies(response, settings=settings)
     return {"logged_out": True}
 
 
@@ -861,9 +862,10 @@ async def logout_all_sessions(
     response: Response,
     current_user: dict[str, Any] = Depends(get_current_user),
     auth_repo: AuthRepository = Depends(get_auth_repo),
+    settings: Settings = Depends(get_app_settings),
 ) -> dict[str, bool]:
     await auth_repo.revoke_all_user_sessions(current_user["id"])
-    clear_auth_cookies(response)
+    clear_auth_cookies(response, settings=settings)
     return {"logged_out": True}
 
 
@@ -887,12 +889,13 @@ async def revoke_my_session(
     response: Response,
     current_user: dict[str, Any] = Depends(get_current_user),
     auth_repo: AuthRepository = Depends(get_auth_repo),
+    settings: Settings = Depends(get_app_settings),
 ) -> dict[str, Any]:
     session = getattr(request.state, "session", {})
     revoked = await auth_repo.revoke_user_session_by_id(current_user["id"], session_id)
     is_current = bool(session.get("id") == session_id)
     if revoked and is_current:
-        clear_auth_cookies(response)
+        clear_auth_cookies(response, settings=settings)
     return {"revoked": revoked, "logged_out": bool(revoked and is_current)}
 
 

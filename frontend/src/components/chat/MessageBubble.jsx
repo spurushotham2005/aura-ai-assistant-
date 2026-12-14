@@ -303,7 +303,7 @@ export function MessageBubble({
   const isUser = message.role === 'user';
   const agent = message.agent_id ? agentMap[message.agent_id] : null;
   const latencyMs = message.metadata?.latency_ms;
-  const apiBase = import.meta.env.VITE_API_BASE || '';
+  const apiBase = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '');
 
   useEffect(
     () => () => {

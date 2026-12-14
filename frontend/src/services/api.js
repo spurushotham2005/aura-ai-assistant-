@@ -6,6 +6,15 @@ import { normalizeRecordedAudioMeta } from './voiceUtils';
  * Never persists auth tokens inside localStorage or sessionStorage.
  */
 
+export const API_BASE = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '');
+
+export function buildApiUrl(path = '') {
+  if (!path) return '';
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return API_BASE ? `${API_BASE}${normalized}` : normalized;
+}
+
 let inMemoryCsrfToken = '';
 let unauthorizedHandler = null;
 let refreshInFlightPromise = null;
@@ -38,7 +47,7 @@ async function performSingleFlightRefresh() {
   }
   refreshInFlightPromise = (async () => {
     try {
-      const res = await fetch('/api/auth/refresh', {
+      const res = await fetch(buildApiUrl('/api/auth/refresh'), {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -72,7 +81,7 @@ async function request(path, options = {}) {
     }
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(buildApiUrl(path), {
     ...fetchOptions,
     credentials: 'include',
     headers,
@@ -337,11 +346,18 @@ export const api = {
 };
 
 export function buildVoiceWebSocketUrl(wsPath, queryParams = {}) {
-  const proto = typeof window !== 'undefined' && window.location?.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host =
-    typeof window !== 'undefined' && window.location?.host
-      ? window.location.host
-      : '127.0.0.1:5173';
+  let wsOrigin = '';
+  if (API_BASE) {
+    wsOrigin = API_BASE.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  } else {
+    const proto = typeof window !== 'undefined' && window.location?.protocol === 'https:' ? 'wss:' : 'ws:';
+    const host =
+      typeof window !== 'undefined' && window.location?.host
+        ? window.location.host
+        : '127.0.0.1:5173';
+    wsOrigin = `${proto}//${host}`;
+  }
+  const normalizedPath = wsPath.startsWith('/') ? wsPath : `/${wsPath}`;
   const params = new URLSearchParams();
   for (const [key, val] of Object.entries(queryParams)) {
     if (val !== undefined && val !== null && val !== '') {
@@ -349,5 +365,5 @@ export function buildVoiceWebSocketUrl(wsPath, queryParams = {}) {
     }
   }
   const qs = params.toString();
-  return `${proto}//${host}${wsPath}${qs ? `?${qs}` : ''}`;
+  return `${wsOrigin}${normalizedPath}${qs ? `?${qs}` : ''}`;
 }

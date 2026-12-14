@@ -247,6 +247,8 @@ class Settings(BaseSettings):
     founder_admin_password: str = Field(default="", alias="FOUNDER_ADMIN_PASSWORD")
     admin_bootstrap_token: str = Field(default="", alias="ADMIN_BOOTSTRAP_TOKEN")
     frontend_origin: str = Field(default="http://localhost:5173", alias="FRONTEND_ORIGIN")
+    cookie_samesite: str = Field(default="lax", alias="COOKIE_SAMESITE")
+    cookie_secure_raw: str = Field(default="", alias="COOKIE_SECURE")
     session_ttl_hours: int = Field(default=168, alias="SESSION_TTL_HOURS")
     access_session_ttl_minutes: int = Field(default=60, alias="ACCESS_SESSION_TTL_MINUTES")
     refresh_session_ttl_days: int = Field(default=30, alias="REFRESH_SESSION_TTL_DAYS")
@@ -399,7 +401,25 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins_raw.split(",") if o.strip()]
+        origins = [o.strip().rstrip("/") for o in self.cors_origins_raw.split(",") if o.strip()]
+        front = (self.frontend_origin or "").strip().rstrip("/")
+        if front and front not in origins:
+            origins.append(front)
+        return origins
+
+    @property
+    def resolved_cookie_samesite(self) -> str:
+        val = (self.cookie_samesite or "lax").strip().lower()
+        return val if val in {"lax", "none", "strict"} else "lax"
+
+    @property
+    def cookie_secure(self) -> bool:
+        raw = (self.cookie_secure_raw or "").strip().lower()
+        if raw in {"1", "true", "yes", "on"}:
+            return True
+        if raw in {"0", "false", "no", "off"}:
+            return False
+        return self.app_env.lower() == "production" or self.resolved_cookie_samesite == "none"
 
     @property
     def trusted_proxies(self) -> list[str]:
