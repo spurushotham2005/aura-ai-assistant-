@@ -134,7 +134,11 @@ async def get_auth_providers_status(
     """Expose strictly non-sensitive provider configuration flags; never expose admin identities."""
     missing: dict[str, list[str]] = {}
     if not google_svc.is_configured:
-        missing["google_oauth"] = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"]
+        missing["google_oauth"] = settings.missing_google_oauth_vars or [
+            "GOOGLE_CLIENT_ID",
+            "GOOGLE_CLIENT_SECRET",
+            "GOOGLE_REDIRECT_URI",
+        ]
     if not email_svc.is_configured:
         missing["email_delivery"] = ["SMTP_HOST / SMTP_USER / SMTP_PASSWORD (or RESEND_API_KEY)"]
 
@@ -740,6 +744,12 @@ async def google_oauth_start(
 ) -> dict[str, Any]:
     ip_addr, _ua = extract_client_meta(request)
     await limiter.check_rate_limit("google_oauth_start", ip_addr or "local", max_requests=25, window_seconds=60)
+    if not google_svc.is_configured:
+        raise AuraError(
+            google_svc.missing_config_message(),
+            code="GOOGLE_OAUTH_NOT_CONFIGURED",
+            status_code=503,
+        )
     verifier, challenge = generate_pkce_pair()
     nonce = verifier[:24]
     state = sign_oauth_state(
@@ -765,6 +775,12 @@ async def google_oauth_callback(
 ) -> dict[str, Any]:
     ip_addr, ua = extract_client_meta(request)
     await limiter.check_rate_limit("google_oauth_cb", ip_addr or "local", max_requests=25, window_seconds=60)
+    if not google_svc.is_configured:
+        raise AuraError(
+            google_svc.missing_config_message(),
+            code="GOOGLE_OAUTH_NOT_CONFIGURED",
+            status_code=503,
+        )
     state_data = verify_oauth_state(settings.auth_secret_key, payload.state)
 
     claims = await google_svc.exchange_code_and_verify_id_token(

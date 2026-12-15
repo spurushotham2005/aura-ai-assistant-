@@ -86,8 +86,8 @@ function ProviderStatusBanner({ status, mode = 'login' }) {
     <div className="auth-provider-notice" role="status">
       <AlertCircle size={15} className="auth-notice-icon" />
       <div>
-        <strong>Setup Required:</strong> {missingList.join(' · ')} not yet configured in{' '}
-        <code>backend/.env</code>. Unconfigured providers fail closed without simulation.
+        <strong>Setup Required:</strong> {missingList.join(' · ')} not yet configured on the
+        backend. Unconfigured providers fail closed without simulation.
       </div>
     </div>
   );

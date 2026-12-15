@@ -24,10 +24,23 @@ _PLACEHOLDER_KEYS = {
     "your_jina_api_key_here",
     "your_tavily_api_key_here",
     "your_pollinations_api_key_here",
+    "your_google_client_id_here",
+    "your_google_client_secret_here",
+    "your_google_redirect_uri_here",
     "your_database_url_here",
     "changeme",
     "sk-placeholder",
 }
+
+
+def _strip_wrapping_quotes(raw: str | None) -> str:
+    cleaned = (raw or "").strip()
+    if len(cleaned) >= 2 and (
+        (cleaned.startswith('"') and cleaned.endswith('"'))
+        or (cleaned.startswith("'") and cleaned.endswith("'"))
+    ):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
 
 
 def parse_postgres_dsn(raw_url: str, *, default_ssl_mode: str = "require") -> dict[str, Any]:
@@ -324,10 +337,58 @@ class Settings(BaseSettings):
             ("twilio_auth_token", "TWILIO_AUTH_TOKEN"),
             ("twilio_phone_number", "TWILIO_PHONE_NUMBER"),
         ):
-            cur = getattr(self, attr, "").strip()
+            cur = _strip_wrapping_quotes(getattr(self, attr, ""))
+            if cur.lower() in _PLACEHOLDER_KEYS:
+                cur = ""
             if not cur:
-                cur = _read_key_from_candidates(env_name, normalize_bearer=False)
+                cur = _strip_wrapping_quotes(
+                    _read_key_from_candidates(env_name, normalize_bearer=False)
+                )
+                if cur.lower() in _PLACEHOLDER_KEYS:
+                    cur = ""
             setattr(self, attr, cur)
+
+        # Normalize FRONTEND_ORIGIN and GOOGLE_REDIRECT_URI cleanly for Render/Vercel production.
+        cleaned_front = _strip_wrapping_quotes(self.frontend_origin).rstrip("/")
+        if cleaned_front.lower() in _PLACEHOLDER_KEYS:
+            cleaned_front = ""
+        if not cleaned_front:
+            cleaned_front = _strip_wrapping_quotes(
+                _read_key_from_candidates("FRONTEND_ORIGIN", normalize_bearer=False)
+            ).rstrip("/")
+        self.frontend_origin = cleaned_front or "http://localhost:5173"
+
+        explicit_redirect = (
+            "google_redirect_uri" in self.model_fields_set
+            or bool(os.environ.get("GOOGLE_REDIRECT_URI", "").strip())
+        )
+        cleaned_redirect = _strip_wrapping_quotes(self.google_redirect_uri).rstrip("/")
+        if cleaned_redirect.lower() in _PLACEHOLDER_KEYS:
+            cleaned_redirect = ""
+            explicit_redirect = False
+        if not cleaned_redirect:
+            cleaned_redirect = _strip_wrapping_quotes(
+                _read_key_from_candidates("GOOGLE_REDIRECT_URI", normalize_bearer=False)
+            ).rstrip("/")
+            if cleaned_redirect.lower() in _PLACEHOLDER_KEYS:
+                cleaned_redirect = ""
+            elif cleaned_redirect:
+                explicit_redirect = True
+
+        front_lower = self.frontend_origin.lower()
+        front_is_remote = front_lower.startswith(("https://", "http://")) and not any(
+            h in front_lower for h in ("//localhost", "//127.0.0.1")
+        )
+        if not cleaned_redirect and front_is_remote:
+            cleaned_redirect = f"{self.frontend_origin}/auth/callback"
+        elif (
+            self.app_env.lower() == "production"
+            and front_is_remote
+            and not explicit_redirect
+            and cleaned_redirect == "http://localhost:5173/auth/callback"
+        ):
+            cleaned_redirect = f"{self.frontend_origin}/auth/callback"
+        self.google_redirect_uri = cleaned_redirect
 
         # Preserve isolated SQLite test fixtures when Settings(DATABASE_PATH=...) is passed without DATABASE_URL.
         explicit_sqlite_override = (
@@ -358,8 +419,23 @@ class Settings(BaseSettings):
                 self.auth_secret_key = secrets.token_urlsafe(48)
 
     @property
+    def missing_google_oauth_vars(self) -> list[str]:
+        missing: list[str] = []
+        if not self.google_client_id:
+            missing.append("GOOGLE_CLIENT_ID")
+        if not self.google_client_secret:
+            missing.append("GOOGLE_CLIENT_SECRET")
+        redirect_ok = bool(
+            self.google_redirect_uri
+            and self.google_redirect_uri.lower().startswith(("https://", "http://"))
+        )
+        if not redirect_ok:
+            missing.append("GOOGLE_REDIRECT_URI")
+        return missing
+
+    @property
     def is_google_oauth_configured(self) -> bool:
-        return bool(self.google_client_id and self.google_client_secret)
+        return len(self.missing_google_oauth_vars) == 0
 
     @property
     def is_email_configured(self) -> bool:

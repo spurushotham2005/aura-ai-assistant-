@@ -246,11 +246,15 @@ class GoogleOAuthService:
     def is_configured(self) -> bool:
         return self.settings.is_google_oauth_configured
 
-    @staticmethod
-    def missing_config_message() -> str:
+    def missing_config_message(self) -> str:
+        missing = self.settings.missing_google_oauth_vars or [
+            "GOOGLE_CLIENT_ID",
+            "GOOGLE_CLIENT_SECRET",
+            "GOOGLE_REDIRECT_URI",
+        ]
         return (
-            "Google Sign-In is not configured on the backend. Add GOOGLE_CLIENT_ID, "
-            "GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI in backend/.env."
+            f"Google Sign-In is not configured on the backend. Missing: {', '.join(missing)}. "
+            "Set them in Render Environment Variables (or backend/.env locally)."
         )
 
     def build_authorize_url(self, *, state: str, code_challenge: str, nonce: str) -> str:
