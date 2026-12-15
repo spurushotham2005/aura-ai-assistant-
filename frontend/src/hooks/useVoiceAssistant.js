@@ -115,6 +115,8 @@ export function useVoiceAssistant({
   // Sarvam STT WebSocket & watchdog refs
   const sttWsRef = useRef(null);
   const sttReadyRef = useRef(false);
+  const sttConnectingRef = useRef(false);
+  const sttConnectAttemptRef = useRef(0);
   const sttOpenedAtMsRef = useRef(0);
   const sttPendingAudioRef = useRef([]);
   const sttTranscriptRef = useRef('');
@@ -140,6 +142,8 @@ export function useVoiceAssistant({
   const activeSourcesRef = useRef(new Set());
   const nextPlayTimeRef = useRef(0);
   const ttsWsRef = useRef(null);
+  const ttsConnectingRef = useRef(false);
+  const ttsConnectAttemptRef = useRef(0);
   const ttsStreamOpenRef = useRef(false);
   const ttsPendingMsgsRef = useRef([]);
   const ttsTokenBufferRef = useRef('');
@@ -255,6 +259,8 @@ export function useVoiceAssistant({
   }, [ensurePlaybackCtx]);
 
   const closeSttWs = useCallback(() => {
+    sttConnectAttemptRef.current += 1;
+    sttConnectingRef.current = false;
     if (sttFlushTimerRef.current) {
       clearTimeout(sttFlushTimerRef.current);
       sttFlushTimerRef.current = null;
@@ -353,6 +359,8 @@ export function useVoiceAssistant({
     ttsAudioChunksReceivedRef.current = 0;
     ttsBufferedSpeechTextRef.current = '';
     ttsMessageIdRef.current = null;
+    ttsConnectAttemptRef.current += 1;
+    ttsConnectingRef.current = false;
     ttsStreamOpenRef.current = false;
 
     for (const url of htmlAudioQueueRef.current.splice(0)) {
@@ -558,154 +566,197 @@ export function useVoiceAssistant({
           return existing;
         }
       }
+      if (sttConnectingRef.current) {
+        return null;
+      }
 
       closeSttWs();
 
+      const attemptId = ++sttConnectAttemptRef.current;
+      sttConnectingRef.current = true;
       const p = prefsRef.current;
       const langParam = p.autoDetectLanguage ? 'unknown' : p.recognitionLang || 'en-IN';
-      const wsUrl = buildVoiceWebSocketUrl('/api/voice/ws/stt', {
-        language_code: langParam,
-        mode: p.sttMode || 'transcribe',
-        vad_signals: 'true',
-        high_vad_sensitivity: 'true',
-        sample_rate: '16000',
-      });
-
-      const ws = new WebSocket(wsUrl);
-      ws.binaryType = 'arraybuffer';
-      sttWsRef.current = ws;
-      sttOpenedAtMsRef.current = performance.now();
       sttTranscriptRef.current = '';
       sttLangRef.current = p.recognitionLang || 'en-IN';
 
-      ws.onopen = () => {
-        if (sttWsRef.current !== ws || speechGenRef.current !== utteranceGen) {
-          ws.close();
-          return;
-        }
-        sttReadyRef.current = true;
+      const attachSocket = (wsUrl) => {
+        const ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
+        sttWsRef.current = ws;
         sttOpenedAtMsRef.current = performance.now();
-        const queued = sttPendingAudioRef.current.splice(0);
-        for (const buf of queued) {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(buf);
-          }
-        }
-        if (sttPingTimerRef.current) clearInterval(sttPingTimerRef.current);
-        sttPingTimerRef.current = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            try {
-              ws.send(JSON.stringify({ type: 'ping' }));
-            } catch {
-              // ignore
-            }
-          }
-        }, 12000);
-      };
 
-      ws.onmessage = (evt) => {
-        if (sttWsRef.current !== ws) return;
-        let msg;
-        try {
-          msg = JSON.parse(evt.data);
-        } catch {
-          return;
-        }
-
-        if (msg.type === 'pong' || msg.type === 'ready') return;
-
-        if (msg.type === 'events') {
-          const sig = msg.data?.signal_type;
-          if (sig === 'END_SPEECH' && speechActiveRef.current) {
-            const sinceLastVoice = performance.now() - lastVoiceMsRef.current;
-            const breathPauseGuardMs = Math.min(480, Math.round(Number(prefsRef.current.silenceTimeoutMs || 750) * 0.65));
-            if (sinceLastVoice >= breathPauseGuardMs && performance.now() - utteranceStartMsRef.current >= 360) {
-              finalizeSttUtterance();
-            }
-          }
-          return;
-        }
-
-        if (msg.type === 'data') {
-          if (!speechActiveRef.current && !sttAwaitingFinalRef.current) {
+        ws.onopen = () => {
+          if (sttWsRef.current !== ws || speechGenRef.current !== utteranceGen) {
+            ws.close();
             return;
           }
-          const chunkText = String(msg.data?.transcript || '').trim();
-          const lang = String(msg.data?.language_code || '').trim();
-          if (lang && lang !== 'unknown') {
-            sttLangRef.current = lang;
-            detectedLangRef.current = lang;
-            setDetectedLanguage(lang);
-          }
-          if (chunkText) {
-            sttLastDataMsRef.current = performance.now();
-            sttTranscriptRef.current = sttTranscriptRef.current
-              ? `${sttTranscriptRef.current} ${chunkText}`.trim()
-              : chunkText;
-            setInterimTranscript(sttTranscriptRef.current);
-          }
-          if (sttAwaitingFinalRef.current && (chunkText || sttTranscriptRef.current)) {
-            if (sttFlushTimerRef.current) {
-              clearTimeout(sttFlushTimerRef.current);
-              sttFlushTimerRef.current = null;
+          sttReadyRef.current = true;
+          sttOpenedAtMsRef.current = performance.now();
+          const queued = sttPendingAudioRef.current.splice(0);
+          for (const buf of queued) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(buf);
             }
-            completeUtteranceTurn();
           }
-          return;
-        }
+          if (sttPingTimerRef.current) clearInterval(sttPingTimerRef.current);
+          sttPingTimerRef.current = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: 'ping' }));
+              } catch {
+                // ignore
+              }
+            }
+          }, 12000);
+        };
 
-        if (msg.type === 'error') {
+        ws.onmessage = (evt) => {
+          if (sttWsRef.current !== ws) return;
+          let msg;
+          try {
+            msg = JSON.parse(evt.data);
+          } catch {
+            return;
+          }
+
+          if (msg.type === 'pong' || msg.type === 'ready') return;
+
+          if (msg.type === 'events') {
+            const sig = msg.data?.signal_type;
+            if (sig === 'END_SPEECH' && speechActiveRef.current) {
+              const sinceLastVoice = performance.now() - lastVoiceMsRef.current;
+              const breathPauseGuardMs = Math.min(480, Math.round(Number(prefsRef.current.silenceTimeoutMs || 750) * 0.65));
+              if (sinceLastVoice >= breathPauseGuardMs && performance.now() - utteranceStartMsRef.current >= 360) {
+                finalizeSttUtterance();
+              }
+            }
+            return;
+          }
+
+          if (msg.type === 'data') {
+            if (!speechActiveRef.current && !sttAwaitingFinalRef.current) {
+              return;
+            }
+            const chunkText = String(msg.data?.transcript || '').trim();
+            const lang = String(msg.data?.language_code || '').trim();
+            if (lang && lang !== 'unknown') {
+              sttLangRef.current = lang;
+              detectedLangRef.current = lang;
+              setDetectedLanguage(lang);
+            }
+            if (chunkText) {
+              sttLastDataMsRef.current = performance.now();
+              sttTranscriptRef.current = sttTranscriptRef.current
+                ? `${sttTranscriptRef.current} ${chunkText}`.trim()
+                : chunkText;
+              setInterimTranscript(sttTranscriptRef.current);
+            }
+            if (sttAwaitingFinalRef.current && (chunkText || sttTranscriptRef.current)) {
+              if (sttFlushTimerRef.current) {
+                clearTimeout(sttFlushTimerRef.current);
+                sttFlushTimerRef.current = null;
+              }
+              completeUtteranceTurn();
+            }
+            return;
+          }
+
+          if (msg.type === 'error') {
+            const pcmSnap = [...utterancePcmRef.current];
+            const wasAwaiting = sttAwaitingFinalRef.current;
+            closeSttWs();
+            if (wasAwaiting && pcmSnap.length > 0) {
+              runWavSttFallback(pcmSnap);
+            } else {
+              const errMsg = msg.message || 'Sarvam realtime speech recognition error.';
+              setVoiceError(errMsg);
+              onNotifyRef.current?.(errMsg, 'error');
+              setIsTranscribing(false);
+              setIsListening(false);
+            }
+          }
+        };
+
+        ws.onerror = () => {
+          if (sttWsRef.current !== ws) return;
           const pcmSnap = [...utterancePcmRef.current];
           const wasAwaiting = sttAwaitingFinalRef.current;
           closeSttWs();
           if (wasAwaiting && pcmSnap.length > 0) {
             runWavSttFallback(pcmSnap);
-          } else {
-            const errMsg = msg.message || 'Sarvam realtime speech recognition error.';
-            setVoiceError(errMsg);
-            onNotifyRef.current?.(errMsg, 'error');
-            setIsTranscribing(false);
-            setIsListening(false);
           }
-        }
-      };
+        };
 
-      ws.onerror = () => {
-        if (sttWsRef.current !== ws) return;
-        const pcmSnap = [...utterancePcmRef.current];
-        const wasAwaiting = sttAwaitingFinalRef.current;
-        closeSttWs();
-        if (wasAwaiting && pcmSnap.length > 0) {
-          runWavSttFallback(pcmSnap);
-        }
-      };
-
-      ws.onclose = () => {
-        if (sttWsRef.current !== ws) return;
-        const pcmSnap = [...utterancePcmRef.current];
-        const wasAwaiting = sttAwaitingFinalRef.current;
-        closeSttWs();
-        if (wasAwaiting) {
-          if (sttTranscriptRef.current.trim()) {
-            completeUtteranceTurn();
-          } else if (pcmSnap.length > 0) {
-            runWavSttFallback(pcmSnap);
-          } else {
-            completeUtteranceTurn('');
-          }
-          return;
-        }
-        // If idle listening connection expired quietly, transparently re-warm
-        if (voiceModeActiveRef.current && listeningLoopRef.current && !isMicMutedRef.current) {
-          setTimeout(() => {
-            if (voiceModeActiveRef.current && listeningLoopRef.current && !isMicMutedRef.current) {
-              openSarvamSttSocket(speechGenRef.current);
+        ws.onclose = () => {
+          if (sttWsRef.current !== ws) return;
+          const pcmSnap = [...utterancePcmRef.current];
+          const wasAwaiting = sttAwaitingFinalRef.current;
+          closeSttWs();
+          if (wasAwaiting) {
+            if (sttTranscriptRef.current.trim()) {
+              completeUtteranceTurn();
+            } else if (pcmSnap.length > 0) {
+              runWavSttFallback(pcmSnap);
+            } else {
+              completeUtteranceTurn('');
             }
-          }, 250);
-        }
+            return;
+          }
+          // If idle listening connection expired quietly, transparently re-warm
+          if (voiceModeActiveRef.current && listeningLoopRef.current && !isMicMutedRef.current) {
+            setTimeout(() => {
+              if (voiceModeActiveRef.current && listeningLoopRef.current && !isMicMutedRef.current) {
+                openSarvamSttSocket(speechGenRef.current);
+              }
+            }, 250);
+          }
+        };
+
+        return ws;
       };
 
-      return ws;
+      (async () => {
+        try {
+          const ticketRes = await api.createVoiceWsTicket('stt');
+          if (sttConnectAttemptRef.current !== attemptId || !sarvamActiveRef.current) {
+            return;
+          }
+          const ticket = String(ticketRes?.ticket || '').trim();
+          if (!ticket) {
+            throw new Error('Could not obtain a secure voice session ticket.');
+          }
+          sttConnectingRef.current = false;
+          const wsUrl = buildVoiceWebSocketUrl('/api/voice/ws/stt', {
+            ticket,
+            language_code: langParam,
+            mode: p.sttMode || 'transcribe',
+            vad_signals: 'true',
+            high_vad_sensitivity: 'true',
+            sample_rate: '16000',
+          });
+          attachSocket(wsUrl);
+        } catch (err) {
+          if (sttConnectAttemptRef.current !== attemptId) {
+            return;
+          }
+          sttConnectingRef.current = false;
+          const errCode = String(err?.code || '');
+          const pcmSnap = [...utterancePcmRef.current];
+          const wasAwaiting = sttAwaitingFinalRef.current;
+          if (wasAwaiting && pcmSnap.length > 0 && errCode !== 'SARVAM_NOT_CONFIGURED' && err?.status !== 401) {
+            runWavSttFallback(pcmSnap);
+            return;
+          }
+          const errMsg =
+            errCode === 'SARVAM_NOT_CONFIGURED'
+              ? err?.message || 'Sarvam voice is unavailable because SARVAM_API_KEY is not configured.'
+              : err?.message || 'Could not authenticate realtime speech stream.';
+          setVoiceError(errMsg);
+          onNotifyRef.current?.(errMsg, 'error');
+        }
+      })();
+
+      return null;
     },
     [closeSttWs, completeUtteranceTurn, runWavSttFallback] // eslint-disable-line react-hooks/exhaustive-deps
   );
@@ -1368,10 +1419,8 @@ export function useVoiceAssistant({
       ttsBufferedSpeechTextRef.current = '';
       ttsStreamOpenRef.current = false;
       ttsPendingMsgsRef.current = [];
-
-      const wsUrl = buildVoiceWebSocketUrl('/api/voice/ws/tts');
-      const ws = new WebSocket(wsUrl);
-      ttsWsRef.current = ws;
+      const ttsAttemptId = ++ttsConnectAttemptRef.current;
+      ttsConnectingRef.current = true;
 
       const knownLang = languageCode && languageCode !== 'unknown' ? languageCode : detectedLangRef.current;
       const resolvedLang =
@@ -1394,13 +1443,14 @@ export function useVoiceAssistant({
         },
       });
 
-      const refreshTtsWatchdog = (timeoutMs = 35000) => {
+      const refreshTtsWatchdog = (timeoutMs = 35000, activeWs = null) => {
         if (ttsWatchdogRef.current) clearTimeout(ttsWatchdogRef.current);
         ttsWatchdogRef.current = setTimeout(() => {
-          if (ttsWsRef.current !== ws || speechGenRef.current !== genId) return;
+          if (speechGenRef.current !== genId) return;
+          if (activeWs && ttsWsRef.current !== activeWs) return;
           // Never kill TTS state prematurely while AI is still streaming its initial answer
           if (!ttsFlushSentRef.current && isStreamingRef.current) {
-            refreshTtsWatchdog(15000);
+            refreshTtsWatchdog(15000, activeWs);
             return;
           }
           ttsStreamFinalRef.current = true;
@@ -1409,81 +1459,109 @@ export function useVoiceAssistant({
       };
       refreshTtsWatchdog(35000);
 
-      ws.onopen = () => {
-        if (ttsWsRef.current !== ws || speechGenRef.current !== genId) {
-          ws.close();
-          return;
-        }
-        ws.send(cfgMsg);
-        ttsStreamOpenRef.current = true;
-        const pending = ttsPendingMsgsRef.current.splice(0);
-        for (const item of pending) {
-          ws.send(item);
-        }
-      };
-
-      ws.onmessage = (evt) => {
-        if (ttsWsRef.current !== ws || speechGenRef.current !== genId) return;
-        refreshTtsWatchdog(ttsFlushSentRef.current ? 12000 : 35000);
-        let msg;
+      (async () => {
+        let ws;
         try {
-          msg = JSON.parse(evt.data);
-        } catch {
-          return;
-        }
-        if (msg.type === 'config_resolved' && msg.data) {
-          if (msg.data.language_code) {
-            detectedLangRef.current = msg.data.language_code;
-            setDetectedLanguage(msg.data.language_code);
-          }
-          if (msg.data.compatibility_note) {
-            setCompatibilityNotice(msg.data.compatibility_note);
-          }
-          return;
-        }
-        if (msg.type === 'audio' && msg.data?.audio) {
-          ttsAudioChunksReceivedRef.current += 1;
-          const isFirst = ttsAudioChunksReceivedRef.current === 1;
-          enqueueAudioChunkBase64(msg.data.audio, genId, isFirst, msg.data);
-          return;
-        }
-        if (msg.type === 'final') {
-          ttsStreamFinalRef.current = true;
-          maybeCompleteAudioPlayback(genId);
-          return;
-        }
-        if (msg.type === 'error') {
-          ttsWsFailedRef.current = true;
-          if (!ttsFlushSentRef.current) {
-            // Let finishStreamingSpeech execute REST /api/voice/speak fallback once AI completes
+          const ticketRes = await api.createVoiceWsTicket('tts');
+          if (ttsConnectAttemptRef.current !== ttsAttemptId || speechGenRef.current !== genId || !sarvamActiveRef.current) {
             return;
           }
-          const errMsg = msg.message || 'Sarvam streaming TTS error.';
-          setVoiceError(errMsg);
-          onNotifyRef.current?.(errMsg, 'error');
-          finishPlaybackCleanly(genId);
-        }
-      };
-
-      ws.onerror = () => {
-        if (ttsWsRef.current !== ws || speechGenRef.current !== genId) return;
-        ttsWsFailedRef.current = true;
-        if (!ttsFlushSentRef.current) {
-          return;
-        }
-        ttsStreamFinalRef.current = true;
-        maybeCompleteAudioPlayback(genId);
-      };
-
-      ws.onclose = () => {
-        if (ttsWsRef.current !== ws || speechGenRef.current !== genId) return;
-        if (!ttsFlushSentRef.current && ttsAudioChunksReceivedRef.current === 0) {
+          const ticket = String(ticketRes?.ticket || '').trim();
+          if (!ticket) {
+            throw new Error('Could not obtain a secure TTS WebSocket ticket.');
+          }
+          ttsConnectingRef.current = false;
+          const wsUrl = buildVoiceWebSocketUrl('/api/voice/ws/tts', { ticket });
+          ws = new WebSocket(wsUrl);
+          ttsWsRef.current = ws;
+        } catch (err) {
+          if (ttsConnectAttemptRef.current !== ttsAttemptId || speechGenRef.current !== genId) {
+            return;
+          }
+          ttsConnectingRef.current = false;
           ttsWsFailedRef.current = true;
+          if (ttsFlushSentRef.current && ttsBufferedSpeechTextRef.current) {
+            setVoiceError(err?.message || 'Could not authenticate streaming voice playback.');
+          }
           return;
         }
-        ttsStreamFinalRef.current = true;
-        maybeCompleteAudioPlayback(genId);
-      };
+
+        ws.onopen = () => {
+          if (ttsWsRef.current !== ws || speechGenRef.current !== genId) {
+            ws.close();
+            return;
+          }
+          ws.send(cfgMsg);
+          ttsStreamOpenRef.current = true;
+          const pending = ttsPendingMsgsRef.current.splice(0);
+          for (const item of pending) {
+            ws.send(item);
+          }
+        };
+
+        ws.onmessage = (evt) => {
+          if (ttsWsRef.current !== ws || speechGenRef.current !== genId) return;
+          refreshTtsWatchdog(ttsFlushSentRef.current ? 12000 : 35000, ws);
+          let msg;
+          try {
+            msg = JSON.parse(evt.data);
+          } catch {
+            return;
+          }
+          if (msg.type === 'config_resolved' && msg.data) {
+            if (msg.data.language_code) {
+              detectedLangRef.current = msg.data.language_code;
+              setDetectedLanguage(msg.data.language_code);
+            }
+            if (msg.data.compatibility_note) {
+              setCompatibilityNotice(msg.data.compatibility_note);
+            }
+            return;
+          }
+          if (msg.type === 'audio' && msg.data?.audio) {
+            ttsAudioChunksReceivedRef.current += 1;
+            const isFirst = ttsAudioChunksReceivedRef.current === 1;
+            enqueueAudioChunkBase64(msg.data.audio, genId, isFirst, msg.data);
+            return;
+          }
+          if (msg.type === 'final') {
+            ttsStreamFinalRef.current = true;
+            maybeCompleteAudioPlayback(genId);
+            return;
+          }
+          if (msg.type === 'error') {
+            ttsWsFailedRef.current = true;
+            if (!ttsFlushSentRef.current) {
+              // Let finishStreamingSpeech execute REST /api/voice/speak fallback once AI completes
+              return;
+            }
+            const errMsg = msg.message || 'Sarvam streaming TTS error.';
+            setVoiceError(errMsg);
+            onNotifyRef.current?.(errMsg, 'error');
+            finishPlaybackCleanly(genId);
+          }
+        };
+
+        ws.onerror = () => {
+          if (ttsWsRef.current !== ws || speechGenRef.current !== genId) return;
+          ttsWsFailedRef.current = true;
+          if (!ttsFlushSentRef.current) {
+            return;
+          }
+          ttsStreamFinalRef.current = true;
+          maybeCompleteAudioPlayback(genId);
+        };
+
+        ws.onclose = () => {
+          if (ttsWsRef.current !== ws || speechGenRef.current !== genId) return;
+          if (!ttsFlushSentRef.current && ttsAudioChunksReceivedRef.current === 0) {
+            ttsWsFailedRef.current = true;
+            return;
+          }
+          ttsStreamFinalRef.current = true;
+          maybeCompleteAudioPlayback(genId);
+        };
+      })();
     },
     [ensurePlaybackCtx, enqueueAudioChunkBase64, finishPlaybackCleanly, maybeCompleteAudioPlayback, stopSpeaking]
   );
@@ -1491,6 +1569,10 @@ export function useVoiceAssistant({
   const sendTtsFrame = useCallback((frameObj) => {
     const raw = JSON.stringify(frameObj);
     const ws = ttsWsRef.current;
+    if (ttsConnectingRef.current && !ws) {
+      ttsPendingMsgsRef.current.push(raw);
+      return true;
+    }
     if (!ws) return false;
     if (ttsStreamOpenRef.current && ws.readyState === WebSocket.OPEN) {
       ws.send(raw);
@@ -1683,7 +1765,11 @@ export function useVoiceAssistant({
 
       ttsBufferedSpeechTextRef.current = speakableSummary;
       const ws = ttsWsRef.current;
-      if (ttsWsFailedRef.current || !ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
+      if (
+        ttsWsFailedRef.current ||
+        (!ttsConnectingRef.current &&
+          (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)))
+      ) {
         logVoicePerf('tts_fallback_rest', { reason: ttsWsFailedRef.current ? 'ws_failed' : 'ws_closed' });
         speakText(speakableSummary, { messageId: finalMessage?.id });
         return;

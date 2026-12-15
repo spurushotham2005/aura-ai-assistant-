@@ -84,6 +84,47 @@ class PersistentAuthRateLimiter:
                 pass
             self._conn = None
 
+    async def consume_one_time_token(self, scope: str, jti: str, *, ttl_seconds: int = 60) -> bool:
+        """Atomically redeem a short-lived single-use ticket jti across SQLite or PostgreSQL."""
+        clean_jti = (jti or "").strip()
+        if not clean_jti:
+            return False
+        prefix = f"{scope}:"
+        bucket_key = f"{prefix}{hash_token(clean_jti)}"
+        now = self._now()
+        expires_at = now + max(10, int(ttl_seconds))
+
+        # Use Redis SET NX EX if available for distributed single-use enforcement
+        if self._redis is not None:
+            try:
+                res = await self._redis.set(bucket_key, "1", nx=True, ex=max(10, int(ttl_seconds)))
+                return bool(res)
+            except Exception:
+                pass
+
+        async with self._transaction(lock_keys=[bucket_key]) as conn:
+            # Opportunistically purge expired rows for this scope
+            await conn.execute(
+                "DELETE FROM auth_rate_limits WHERE bucket_key LIKE ? AND blocked_until IS NOT NULL AND blocked_until < ?",
+                (f"{prefix}%", now),
+            )
+            cursor = await conn.execute(
+                """
+                INSERT INTO auth_rate_limits (
+                    bucket_key, window_started_at, attempt_count, in_flight_count,
+                    blocked_until, violation_count, challenge_required, last_attempt_at
+                ) VALUES (?, ?, 1, 0, ?, 0, 0, ?)
+                ON CONFLICT (bucket_key) DO NOTHING
+                """,
+                (bucket_key, now, expires_at, now),
+            )
+            return int(cursor.rowcount or 0) == 1
+            try:
+                await self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
     def _prune_used_challenges(self, now: float) -> None:
         expired = [k for k, exp in self._consumed_challenge_jtis.items() if exp <= now]
         for k in expired:

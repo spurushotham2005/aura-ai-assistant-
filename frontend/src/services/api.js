@@ -338,6 +338,11 @@ export const api = {
     }),
 
   getVoiceCapabilities: () => request('/api/voice/capabilities'),
+  createVoiceWsTicket: (purpose = 'stt') =>
+    request('/api/voice/ws-ticket', {
+      method: 'POST',
+      body: JSON.stringify({ purpose }),
+    }),
   transcribeVoiceAudio: (
     audioBlob,
     { filename = 'recording.webm', languageCode = 'unknown', mode = 'transcribe' } = {}

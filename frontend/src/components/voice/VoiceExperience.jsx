@@ -55,43 +55,19 @@ export const VoiceExperience = memo(function VoiceExperience({
   routedModelMeta = null,
 }) {
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
-  const [videoReady, setVideoReady] = useState(false);
-  const [videoFailed, setVideoFailed] = useState(false);
   const [voiceSendAnim, setVoiceSendAnim] = useState(false);
-  const bgVideoRef = useRef(null);
   const voiceSendTimerRef = useRef(null);
 
   useEffect(() => {
-    const vid = bgVideoRef.current;
-    if (!vid) return undefined;
-    vid.defaultMuted = true;
-    vid.muted = true;
-    vid.loop = true;
-    vid.playsInline = true;
-    if (vid.readyState >= 2) {
-      setVideoReady(true);
-    }
-    if (!reducedMotion) {
-      const p = vid.play?.();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {});
-      }
-    } else {
-      vid.pause?.();
-    }
     return () => {
       if (voiceSendTimerRef.current) {
         clearTimeout(voiceSendTimerRef.current);
       }
-      try {
-        vid.pause();
-        vid.removeAttribute('src');
-        vid.load();
-      } catch {
-        // ignore cleanup errors
-      }
     };
-  }, [reducedMotion]);
+  }, []);
+
+  const micLevel = Math.max(0, Math.min(1, Number(voice.micLevel || 0)));
+  const WAVEFORM_WEIGHTS = [0.35, 0.55, 0.78, 0.94, 0.68, 1.0, 0.84, 0.62, 0.9, 0.72, 0.5, 0.34];
 
   const voiceState = voice.voiceState;
   const activeAgentMeta =
@@ -181,12 +157,13 @@ export const VoiceExperience = memo(function VoiceExperience({
   const metrics = voice.voiceMetrics;
 
   const handleOpenSettings = () => {
-    if (!isPopout && typeof onOpenVoiceSettings === 'function') {
-      onOpenVoiceSettings();
-      return;
-    }
     setVoiceSettingsOpen((prev) => !prev);
   };
+
+  const sarvamMissingNotice =
+    (voicePrefs.voiceEngine || 'sarvam') === 'sarvam' &&
+    voiceCapabilities &&
+    !voiceCapabilities.sarvam_configured;
 
   return (
     <div
@@ -195,29 +172,8 @@ export const VoiceExperience = memo(function VoiceExperience({
       role="region"
       aria-label="AURA Voice Assistant"
     >
-      {/* Exclusive Voice Assistant Background Video + Fallback Dark Canvas */}
-      <div className="voice-video-stage" aria-hidden="true">
-        {!videoFailed && (
-          <video
-            ref={bgVideoRef}
-            className={`voice-bg-video ${videoReady ? 'voice-bg-video--ready' : ''}`}
-            src="/assets/videos/voice-background.mp4"
-            autoPlay
-            loop
-            muted
-            playsInline
-            preload="auto"
-            onLoadedData={() => setVideoReady(true)}
-            onCanPlay={() => setVideoReady(true)}
-            onPlaying={() => setVideoReady(true)}
-            onError={() => {
-              setVideoFailed(true);
-              setVideoReady(false);
-            }}
-          />
-        )}
-        <div className="voice-video-scrim" />
-      </div>
+      {/* Lightweight Ambient Dark Backdrop (no video asset loaded) */}
+      <div className="voice-ambient-backdrop" aria-hidden="true" />
 
       {/* Top HUD Bar */}
       <header className="voice-topbar">
@@ -254,14 +210,20 @@ export const VoiceExperience = memo(function VoiceExperience({
             </select>
           </label>
 
-          {/* Active Voice & Language Status Badge */}
-          <div className="glass-pill voice-meta-pill" title="Active voice persona and language">
+          {/* Active Voice & Language Quick Switcher */}
+          <button
+            type="button"
+            className="glass-pill voice-meta-pill voice-meta-pill--interactive"
+            onClick={handleOpenSettings}
+            title="Switch voice or language during conversation"
+            aria-label="Open in-conversation voice selector"
+          >
             <Volume2 size={13} style={{ color: 'var(--accent-sky)' }} />
             <span>{activeSpeakerName}</span>
             <span className="voice-meta-sep">·</span>
             <Globe size={12} style={{ color: 'var(--accent-cyan)' }} />
             <span>{activeLangLabel}</span>
-          </div>
+          </button>
 
           {attachedDocsCount > 0 && (
             <span className="voice-doc-pill" title="Attached documents remain active in Voice Mode">
@@ -333,6 +295,35 @@ export const VoiceExperience = memo(function VoiceExperience({
           <AuraEmblem size={isPopout ? 50 : 62} animated={false} state={voice.orbState} />
         </div>
 
+        {/* Lightweight Audio-Reactive Waveform */}
+        <div
+          className={`voice-waveform-stage voice-waveform-stage--${voiceState} ${
+            reducedMotion ? 'voice-waveform-stage--static' : ''
+          }`}
+          aria-hidden="true"
+        >
+          {WAVEFORM_WEIGHTS.map((weight, idx) => {
+            const dynamicScale =
+              voiceState === 'listening'
+                ? Math.max(0.18, Math.min(1.0, 0.18 + micLevel * weight * 1.1))
+                : voiceState === 'speaking'
+                ? Math.max(0.32, weight * 0.9)
+                : voiceState === 'thinking'
+                ? 0.28 + (idx % 3) * 0.08
+                : 0.16;
+            return (
+              <span
+                key={idx}
+                className="voice-waveform-bar"
+                style={{
+                  transform: `scaleY(${dynamicScale.toFixed(3)})`,
+                  animationDelay: `${idx * 75}ms`,
+                }}
+              />
+            );
+          })}
+        </div>
+
         <div className="voice-state-block" aria-live="polite">
           <div className="voice-state-heading-row">
             {voiceState === 'listening' && (
@@ -372,6 +363,22 @@ export const VoiceExperience = memo(function VoiceExperience({
                 onClick={() => voice.unlockAudioPlayback?.()}
               >
                 Enable Audio
+              </button>
+            </div>
+          )}
+
+          {sarvamMissingNotice && voiceState !== 'error' && (
+            <div className="voice-compat-banner voice-compat-banner--inline voice-compat-banner--warn" role="status">
+              <AlertTriangle size={14} />
+              <span>
+                Sarvam AI is unavailable because SARVAM_API_KEY is missing on the backend. Browser Web Speech fallback is available.
+              </span>
+              <button
+                type="button"
+                className="voice-compat-fix-btn"
+                onClick={() => onUpdateVoicePrefs({ voiceEngine: 'browser' })}
+              >
+                Use Browser Voice
               </button>
             </div>
           )}
@@ -600,8 +607,8 @@ export const VoiceExperience = memo(function VoiceExperience({
         </nav>
       </footer>
 
-      {/* Popout-window fallback drawer (main tab uses the single unified SettingsModal) */}
-      {isPopout && voiceSettingsOpen && (
+      {/* Single-Source In-Conversation Voice Settings Drawer (Main Tab + Popout) */}
+      {voiceSettingsOpen && (
         <div
           className="voice-settings-overlay"
           onClick={() => setVoiceSettingsOpen(false)}

@@ -181,7 +181,7 @@ export function VoiceSettingsPanel({
               onChange={(e) => onUpdateVoicePrefs({ sarvamSpeaker: e.target.value })}
               disabled={voicePrefs.voiceEngine === 'browser'}
             >
-              <option value="auto">Auto-match spoken language</option>
+              <option value="auto">AURA AUTO (Match spoken language)</option>
               {speakersCatalog.map((sp) => (
                 <option key={sp.id} value={sp.id}>
                   {sp.label}

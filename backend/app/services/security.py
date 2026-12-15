@@ -275,6 +275,55 @@ def verify_oauth_state(secret_key: str, token: str) -> dict[str, Any]:
     return decoded
 
 
+def sign_voice_ws_ticket(
+    secret_key: str,
+    *,
+    user_id: str,
+    purpose: str = "stt",
+    ttl_seconds: int = 30,
+) -> tuple[str, int]:
+    """Mint a short-lived single-use HS256 ticket for authenticated voice WebSockets."""
+    clean_purpose = (purpose or "stt").strip().lower()
+    if clean_purpose not in ("stt", "tts"):
+        raise AuraError("Invalid voice WebSocket ticket purpose.", code="INVALID_WS_TICKET_PURPOSE", status_code=400)
+    effective_ttl = max(5, min(60, int(ttl_seconds)))
+    now = int(time.time())
+    payload = {
+        "typ": "aura_voice_ws_ticket",
+        "sub": str(user_id),
+        "purpose": clean_purpose,
+        "jti": secrets.token_urlsafe(18),
+        "iat": now,
+        "exp": now + effective_ttl,
+    }
+    return jwt.encode(payload, secret_key, algorithm="HS256"), effective_ttl
+
+
+def verify_voice_ws_ticket(
+    secret_key: str,
+    token: str,
+    *,
+    expected_purpose: str | None = None,
+) -> dict[str, Any] | None:
+    """Validate signature, expiry, type, and purpose of a voice WS ticket. Returns claims or None."""
+    if not secret_key or not token or not token.strip():
+        return None
+    try:
+        decoded = jwt.decode(token.strip(), secret_key, algorithms=["HS256"], leeway=0)
+    except jwt.PyJWTError:
+        return None
+    if decoded.get("typ") != "aura_voice_ws_ticket":
+        return None
+    user_id = str(decoded.get("sub") or "").strip()
+    jti = str(decoded.get("jti") or "").strip()
+    purpose = str(decoded.get("purpose") or "").strip().lower()
+    if not user_id or not jti or purpose not in ("stt", "tts"):
+        return None
+    if expected_purpose and purpose != expected_purpose.strip().lower():
+        return None
+    return decoded
+
+
 class AuthRateLimiter:
     """Sliding-window rate limiter protecting auth, OTP, and password reset endpoints."""
 

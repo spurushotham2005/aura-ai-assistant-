@@ -314,7 +314,9 @@ export default function App() {
   const voice = useVoiceAssistant({
     voicePrefs,
     isStreaming,
-    sarvamVoiceReady: Boolean(backendStatus.sarvamConfigured || voiceCapabilities?.sarvam_configured),
+    sarvamVoiceReady: Boolean(
+      authSession.authenticated && (backendStatus.sarvamConfigured || voiceCapabilities?.sarvam_configured)
+    ),
     responseMode,
     onTranscriptUpdate: handleTranscriptUpdate,
     onVoiceTurnReady: handleVoiceTurnReady,

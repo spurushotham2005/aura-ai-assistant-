@@ -30,6 +30,8 @@ from app.schemas.voice import (
     VoiceSpeakRequest,
     VoiceSpeakResponse,
     VoiceTranscribeResponse,
+    VoiceWsTicketRequest,
+    VoiceWsTicketResponse,
 )
 from app.services.audio_utils import prepare_sarvam_stt_audio
 from app.services.sarvam_client import (
@@ -39,6 +41,7 @@ from app.services.sarvam_client import (
     SarvamClientService,
     normalize_sarvam_language,
 )
+from app.services.security import sign_voice_ws_ticket
 
 logger = logging.getLogger("aura.voice")
 router = APIRouter(prefix="/api/voice", tags=["voice"])
@@ -225,10 +228,46 @@ async def detect_text_language(
     return VoiceDetectLanguageResponse(**result)
 
 
+@router.post("/ws-ticket", response_model=VoiceWsTicketResponse)
+async def create_voice_ws_ticket(
+    payload: VoiceWsTicketRequest | None = None,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    settings: Settings = Depends(get_app_settings),
+    sarvam: SarvamClientService = Depends(get_sarvam_service),
+) -> VoiceWsTicketResponse:
+    """Mint a 30-second, single-use signed ticket for Voice STT/TTS WebSockets."""
+    if not sarvam.is_configured:
+        raise AuraError(
+            "Sarvam voice streaming is unavailable because SARVAM_API_KEY is not configured on the backend. "
+            "Configure SARVAM_API_KEY in Render or switch Voice Engine to Browser Web Speech.",
+            code="SARVAM_NOT_CONFIGURED",
+            status_code=503,
+        )
+    if not settings.auth_secret_key:
+        raise AuraError(
+            "Voice WebSocket authentication secret is not configured on the backend.",
+            code="AUTH_SECRET_MISSING",
+            status_code=503,
+        )
+    purpose = payload.purpose if payload is not None else "stt"
+    ticket, expires_in = sign_voice_ws_ticket(
+        settings.auth_secret_key,
+        user_id=str(current_user["id"]),
+        purpose=purpose,
+        ttl_seconds=30,
+    )
+    return VoiceWsTicketResponse(
+        ticket=ticket,
+        purpose=purpose,
+        expires_in=expires_in,
+        sarvam_configured=True,
+    )
+
+
 @router.websocket("/ws/stt")
 async def realtime_stt_websocket(websocket: WebSocket) -> None:
     """Bi-directional Realtime STT WebSocket proxy to Sarvam Saaras v4 with VAD signals."""
-    ws_user = await get_ws_current_user(websocket)
+    ws_user = await get_ws_current_user(websocket, expected_purpose="stt")
     if ws_user is None:
         await websocket.close(code=1008, reason="Authentication required")
         return
@@ -356,7 +395,7 @@ async def realtime_stt_websocket(websocket: WebSocket) -> None:
 @router.websocket("/ws/tts")
 async def streaming_tts_websocket(websocket: WebSocket) -> None:
     """Streaming TTS WebSocket proxy to Sarvam Bulbul v4 Flash (low-latency incremental audio chunks)."""
-    ws_user = await get_ws_current_user(websocket)
+    ws_user = await get_ws_current_user(websocket, expected_purpose="tts")
     if ws_user is None:
         await websocket.close(code=1008, reason="Authentication required")
         return

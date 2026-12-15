@@ -1,4 +1,4 @@
-/* Dedicated Full-Screen AURA Voice Assistant Experience with Exclusive Video Backdrop */
+/* Dedicated Full-Screen AURA Voice Assistant Experience with Lightweight Audio-Reactive Waveform */
 
 .voice-experience-root {
   position: fixed;
@@ -31,47 +31,78 @@
   }
 }
 
-/* Exclusive Looping Video Layer with Safe Aspect Ratio & Dark Fallback */
-.voice-video-stage {
+/* Lightweight Ambient Dark Layer (Zero Video Payload) */
+.voice-ambient-backdrop {
   position: absolute;
   inset: 0;
   z-index: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
   pointer-events: none;
   background:
     radial-gradient(ellipse 64% 52% at 50% 34%, rgba(56, 189, 248, 0.14), transparent 64%),
     radial-gradient(ellipse 52% 42% at 24% 80%, rgba(37, 99, 235, 0.12), transparent 66%),
-    #09090b;
+    linear-gradient(180deg, rgba(6, 9, 18, 0.72) 0%, rgba(6, 9, 18, 0.62) 50%, rgba(5, 8, 16, 0.86) 100%);
 }
 
-.voice-bg-video {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center center;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 280ms ease;
+/* Lightweight GPU-Accelerated Audio-Reactive Waveform */
+.voice-waveform-stage {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgba(8, 22, 46, 0.42);
+  border: 1px solid rgba(125, 211, 252, 0.16);
 }
 
-.voice-bg-video--ready {
-  opacity: 0.84;
+.voice-waveform-bar {
+  width: 4px;
+  height: 30px;
+  border-radius: 999px;
+  transform-origin: center;
+  background: linear-gradient(180deg, #bae6fd 0%, #38bdf8 55%, #818cf8 100%);
+  opacity: 0.48;
+  transition: transform 95ms linear, opacity 180ms ease;
 }
 
-.voice-video-scrim {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(
-    180deg,
-    rgba(6, 9, 18, 0.54) 0%,
-    rgba(6, 9, 18, 0.4) 50%,
-    rgba(5, 8, 16, 0.66) 100%
-  );
+.voice-waveform-stage--listening .voice-waveform-bar {
+  opacity: 0.92;
+  background: linear-gradient(180deg, #e0f2fe 0%, #22d3ee 60%, #6366f1 100%);
+}
+
+.voice-waveform-stage--speaking .voice-waveform-bar {
+  opacity: 0.95;
+  animation: auraWaveformSpeak 0.9s ease-in-out infinite alternate;
+}
+
+.voice-waveform-stage--thinking .voice-waveform-bar {
+  opacity: 0.75;
+  animation: auraWaveformThink 1.3s ease-in-out infinite alternate;
+}
+
+.voice-waveform-stage--static .voice-waveform-bar {
+  animation: none !important;
+}
+
+@keyframes auraWaveformSpeak {
+  0% {
+    transform: scaleY(0.24);
+  }
+  100% {
+    transform: scaleY(1.0);
+  }
+}
+
+@keyframes auraWaveformThink {
+  0% {
+    transform: scaleY(0.22);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scaleY(0.62);
+    opacity: 0.85;
+  }
 }
 
 /* Top HUD */
@@ -545,18 +576,21 @@
 @media (prefers-reduced-motion: reduce) {
   .voice-experience-root,
   .voice-mic-bar,
+  .voice-waveform-bar,
   .voice-circle-btn--speaking,
   .voice-emblem-stage--speaking {
     animation: none !important;
   }
 
-  .voice-circle-btn {
+  .voice-circle-btn,
+  .voice-waveform-bar {
     transition: none !important;
   }
 }
 
 [data-reduced-motion='true'] .voice-experience-root,
 [data-reduced-motion='true'] .voice-mic-bar,
+[data-reduced-motion='true'] .voice-waveform-bar,
 [data-reduced-motion='true'] .voice-circle-btn--speaking,
 [data-reduced-motion='true'] .voice-emblem-stage--speaking {
   animation: none !important;
@@ -570,6 +604,17 @@
   font-size: 0.76rem;
   color: var(--highlight-white);
   cursor: default;
+}
+
+.voice-meta-pill--interactive {
+  cursor: pointer;
+  border-color: rgba(56, 189, 248, 0.34);
+  transition: border-color 180ms ease, background 180ms ease;
+}
+
+.voice-meta-pill--interactive:hover {
+  border-color: rgba(34, 211, 238, 0.72);
+  background: rgba(14, 48, 96, 0.65);
 }
 
 .voice-meta-sep {

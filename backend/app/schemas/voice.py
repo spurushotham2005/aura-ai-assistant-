@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -21,6 +23,7 @@ class VoiceSpeakerInfo(BaseModel):
     language_label: str = ""
     model: str = "bulbul:v4-flash"
     style: str = "conversational"
+    gender: str | None = None
 
 
 class VoiceCapabilitiesResponse(BaseModel):
@@ -74,3 +77,14 @@ class VoiceDetectLanguageResponse(BaseModel):
     script_code: str | None = None
     supported_tts: bool = True
     request_id: str | None = None
+
+
+class VoiceWsTicketRequest(BaseModel):
+    purpose: Literal["stt", "tts"] = "stt"
+
+
+class VoiceWsTicketResponse(BaseModel):
+    ticket: str
+    purpose: Literal["stt", "tts"]
+    expires_in: int = 30
+    sarvam_configured: bool = True

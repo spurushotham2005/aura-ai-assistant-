@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import time
 from typing import Any
 
 from fastapi import Depends, Request, Response, WebSocket
@@ -27,7 +28,7 @@ from app.services.provider_router import MultiProviderLLMService
 from app.services.rate_limiter import PersistentAuthRateLimiter
 from app.services.research_orchestrator import ResearchOrchestrator
 from app.services.sarvam_client import SarvamClientService
-from app.services.security import hash_token, resolve_client_ip
+from app.services.security import hash_token, resolve_client_ip, verify_voice_ws_ticket
 from app.services.web_extractor import WebContentExtractor
 from app.services.web_search import JinaSearchService
 
@@ -428,11 +429,44 @@ async def require_super_admin(
     return current_admin
 
 
-async def get_ws_current_user(websocket: WebSocket) -> dict[str, Any] | None:
+async def get_ws_current_user(
+    websocket: WebSocket,
+    *,
+    expected_purpose: str | None = None,
+) -> dict[str, Any] | None:
+    auth_repo = AuthRepository(websocket.app.state.db.conn)
+
+    # 1. Prefer short-lived, single-use signed ticket (?ticket=...) so cross-site
+    #    Vercel <-> Render WebSockets authenticate even when third-party cookies are blocked.
+    raw_ticket = (websocket.query_params.get("ticket") or "").strip()
+    if raw_ticket:
+        settings: Settings = websocket.app.state.settings
+        claims = verify_voice_ws_ticket(
+            settings.auth_secret_key,
+            raw_ticket,
+            expected_purpose=expected_purpose,
+        )
+        if claims is None:
+            return None
+        limiter: PersistentAuthRateLimiter = websocket.app.state.auth_rate_limiter
+        exp_ts = int(claims.get("exp") or 0)
+        ttl_remaining = max(30, exp_ts - int(time.time()) + 15)
+        redeemed = await limiter.consume_one_time_token(
+            "voice_ws_jti",
+            str(claims["jti"]),
+            ttl_seconds=ttl_remaining,
+        )
+        if not redeemed:
+            return None
+        user = await auth_repo.get_user_by_id(str(claims["sub"]))
+        if user is None or user.get("status") != "active":
+            return None
+        return user
+
+    # 2. Fallback to first-party HttpOnly session cookie (local dev / same-origin clients).
     raw_token = (websocket.cookies.get(SESSION_COOKIE_NAME) or "").strip()
     if not raw_token:
         return None
-    auth_repo = AuthRepository(websocket.app.state.db.conn)
     resolved = await auth_repo.get_session_and_user(raw_token)
     if resolved is None:
         return None
