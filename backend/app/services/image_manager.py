@@ -366,6 +366,8 @@ class ImageGenerationManager:
         )
 
         try:
+            q_cfg = await auth_repo.get_quota_config()
+            img_cost = int(q_cfg["image_token_cost"])
             await auth_repo.log_ai_usage(
                 user_id=user_id,
                 conversation_id=conversation_id,
@@ -375,6 +377,8 @@ class ImageGenerationManager:
                 feature="image_edit" if is_edit else "image",
                 success=True,
                 latency_ms=result["latency_ms"],
+                prompt_tokens=img_cost,
+                completion_tokens=0,
             )
         except Exception:
             pass

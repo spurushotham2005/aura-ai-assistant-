@@ -5,7 +5,7 @@ import { api, setInMemoryCsrfToken, setUnauthorizedHandler } from './services/ap
 import { streamAuraChat, streamGuestChat } from './services/sse';
 import { useAppRouter } from './services/router';
 import { AuthPages } from './components/auth/AuthPages';
-import { GuestLimitModal, GuestUsageBar } from './components/auth/GuestMode';
+import { AccountUsageBar, GuestLimitModal, GuestUsageBar } from './components/auth/GuestMode';
 import { AmbientBackdrop } from './components/layout/AmbientBackdrop';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
@@ -170,6 +170,7 @@ export default function App() {
     message: '',
   });
   const [providersStatus, setProvidersStatus] = useState(null);
+  const [accountUsage, setAccountUsage] = useState(null);
   const isGuest = !authSession.authenticated && guestSession.active;
 
   const responseMode = 'backend';
@@ -503,7 +504,7 @@ export default function App() {
         })
         .catch(() => null);
 
-      const [h, a, provCatalog, voiceCaps, convs, docs, prod, mems, prefs, resStatus, resReports] =
+      const [h, a, provCatalog, voiceCaps, convs, docs, prod, mems, prefs, resStatus, resReports, usageInfo] =
         await Promise.all([
           fastHealthPromise,
           api.getAgents(),
@@ -516,7 +517,9 @@ export default function App() {
           api.getPreferences(),
           api.getResearchStatus().catch(() => null),
           api.listResearchReports().catch(() => []),
+          api.auth.getUsage().catch(() => null),
         ]);
+      if (usageInfo) setAccountUsage(usageInfo);
       if (provCatalog?.primary_model?.id) {
         setPrimaryModelInfo(provCatalog.primary_model);
       }
@@ -581,6 +584,7 @@ export default function App() {
     setMemories([]);
     setResearchReports([]);
     setActiveResearchReport(null);
+    setAccountUsage(null);
     setPreferences(DEFAULT_PREFS);
     setErrorBanner('');
     closePopoutWindow();
@@ -1604,6 +1608,9 @@ export default function App() {
                   speed_mode: data.routing.speed_mode || selectedSpeedMode,
                 });
               }
+              if (data.account_usage) {
+                setAccountUsage(data.account_usage);
+              }
               const saved = data.message;
               const nextSaved =
                 saved?.metadata?.generated_image
@@ -2210,13 +2217,22 @@ export default function App() {
                     />
                   )}
 
-                  {isGuest && showComposerDock && (
+                  {isGuest && showComposerDock ? (
                     <GuestUsageBar
                       guestSession={guestSession}
                       onSignIn={() => navigate('/login')}
                       onCreateAccount={() => navigate('/register')}
                     />
-                  )}
+                  ) : authSession.authenticated && accountUsage && showComposerDock ? (
+                    <AccountUsageBar
+                      usage={accountUsage}
+                      isAdmin={
+                        authSession.user?.role === 'ADMIN' ||
+                        authSession.user?.role === 'SUPER_ADMIN'
+                      }
+                      onOpenAdmin={() => navigate('/admin/settings')}
+                    />
+                  ) : null}
 
                   {showComposerDock && (
                     <ComposerDock

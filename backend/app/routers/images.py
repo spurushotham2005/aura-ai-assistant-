@@ -79,19 +79,35 @@ async def generate_image(
     auth_repo: AuthRepository = Depends(get_auth_repo),
 ) -> ImageGenerateResponse:
     """Generate an image via centralized ImageGenerationManager and persist in conversation history."""
-    clean_prompt = payload.prompt.strip()
-    data = await image_manager.generate_and_persist(
-        repo=repo,
-        auth_repo=auth_repo,
-        user_id=current_user["id"],
-        conversation_id=payload.conversation_id,
-        prompt=clean_prompt,
-        user_display_content=f"Generate image: {clean_prompt}",
-        model=payload.model,
-        width=payload.width,
-        height=payload.height,
-        seed=payload.seed,
+    quota_cfg = await auth_repo.get_quota_config()
+    reservation_id = await auth_repo.reserve_user_tokens(
+        current_user["id"],
+        str(current_user.get("role") or "USER"),
+        estimated_tokens=int(quota_cfg["image_token_cost"]),
+        feature="image",
     )
+    if reservation_id is None:
+        raise AuraError(
+            "You have reached your token usage limit. Image generation is paused until your quota resets.",
+            code="TOKEN_QUOTA_EXCEEDED",
+            status_code=429,
+        )
+    clean_prompt = payload.prompt.strip()
+    try:
+        data = await image_manager.generate_and_persist(
+            repo=repo,
+            auth_repo=auth_repo,
+            user_id=current_user["id"],
+            conversation_id=payload.conversation_id,
+            prompt=clean_prompt,
+            user_display_content=f"Generate image: {clean_prompt}",
+            model=payload.model,
+            width=payload.width,
+            height=payload.height,
+            seed=payload.seed,
+        )
+    finally:
+        await auth_repo.release_token_reservation(reservation_id)
     return ImageGenerateResponse(
         conversation_id=data["conversation_id"],
         conversation_title=data["conversation_title"],

@@ -1747,3 +1747,386 @@ class AuthRepository:
             "by_provider": by_provider,
             "recent_sessions": recent_sessions,
         }
+
+    # ------------------------------------------------------------------
+    # Group E: Authenticated User Token Usage, Quotas & Reservations
+    # ------------------------------------------------------------------
+
+    QUOTA_SETTINGS_KEY = "usage_quotas"
+    DEFAULT_QUOTA_CONFIG: dict[str, Any] = {
+        "enabled": True,
+        "user_daily_tokens": 50000,
+        "user_monthly_tokens": 500000,
+        "admin_exempt": True,
+        "admin_daily_tokens": 1000000,
+        "admin_monthly_tokens": 10000000,
+        "image_token_cost": 4000,
+        "research_token_reserve": 2500,
+    }
+
+    async def get_quota_config(self) -> dict[str, Any]:
+        async with self.conn.execute(
+            "SELECT value_json, updated_at FROM app_settings WHERE key = ?",
+            (self.QUOTA_SETTINGS_KEY,),
+        ) as c:
+            row = await c.fetchone()
+        parsed: dict[str, Any] = {}
+        updated_at: str | None = None
+        if row is not None:
+            updated_at = row["updated_at"]
+            try:
+                loaded = json.loads(row["value_json"] or "{}")
+                if isinstance(loaded, dict):
+                    parsed = loaded
+            except json.JSONDecodeError:
+                parsed = {}
+
+        def _int_val(key: str, min_v: int, max_v: int) -> int:
+            try:
+                v = int(parsed.get(key, self.DEFAULT_QUOTA_CONFIG[key]))
+            except (TypeError, ValueError):
+                v = int(self.DEFAULT_QUOTA_CONFIG[key])
+            return max(min_v, min(max_v, v))
+
+        return {
+            "enabled": bool(parsed.get("enabled", self.DEFAULT_QUOTA_CONFIG["enabled"])),
+            "user_daily_tokens": _int_val("user_daily_tokens", 100, 50_000_000),
+            "user_monthly_tokens": _int_val("user_monthly_tokens", 100, 500_000_000),
+            "admin_exempt": bool(parsed.get("admin_exempt", self.DEFAULT_QUOTA_CONFIG["admin_exempt"])),
+            "admin_daily_tokens": _int_val("admin_daily_tokens", 1000, 100_000_000),
+            "admin_monthly_tokens": _int_val("admin_monthly_tokens", 1000, 1_000_000_000),
+            "image_token_cost": _int_val("image_token_cost", 100, 100_000),
+            "research_token_reserve": _int_val("research_token_reserve", 100, 100_000),
+            "updated_at": updated_at,
+        }
+
+    async def update_quota_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        current = await self.get_quota_config()
+        merged = {
+            "enabled": bool(patch.get("enabled", current["enabled"])),
+            "user_daily_tokens": max(100, min(50_000_000, int(patch.get("user_daily_tokens", current["user_daily_tokens"])))),
+            "user_monthly_tokens": max(100, min(500_000_000, int(patch.get("user_monthly_tokens", current["user_monthly_tokens"])))),
+            "admin_exempt": bool(patch.get("admin_exempt", current["admin_exempt"])),
+            "admin_daily_tokens": max(1000, min(100_000_000, int(patch.get("admin_daily_tokens", current["admin_daily_tokens"])))),
+            "admin_monthly_tokens": max(1000, min(1_000_000_000, int(patch.get("admin_monthly_tokens", current["admin_monthly_tokens"])))),
+            "image_token_cost": max(100, min(100_000, int(patch.get("image_token_cost", current["image_token_cost"])))),
+            "research_token_reserve": max(100, min(100_000, int(patch.get("research_token_reserve", current["research_token_reserve"])))),
+        }
+        now = now_iso()
+        await self.conn.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (self.QUOTA_SETTINGS_KEY, json.dumps(merged), now),
+        )
+        await self.conn.commit()
+        return {**merged, "updated_at": now}
+
+    async def get_user_quota_override(self, user_id: str) -> dict[str, Any] | None:
+        async with self.conn.execute(
+            "SELECT user_id, daily_token_limit, monthly_token_limit, exempt, updated_at FROM user_quota_overrides WHERE user_id = ?",
+            (user_id,),
+        ) as c:
+            row = await c.fetchone()
+        if row is None:
+            return None
+        return {
+            "user_id": row["user_id"],
+            "daily_token_limit": int(row["daily_token_limit"]) if row["daily_token_limit"] is not None else None,
+            "monthly_token_limit": int(row["monthly_token_limit"]) if row["monthly_token_limit"] is not None else None,
+            "exempt": bool(row["exempt"]),
+            "updated_at": row["updated_at"],
+        }
+
+    async def set_user_quota_override(
+        self,
+        user_id: str,
+        *,
+        daily_token_limit: int | None = None,
+        monthly_token_limit: int | None = None,
+        exempt: bool = False,
+    ) -> dict[str, Any]:
+        existing = await self.get_user_by_id(user_id)
+        if existing is None:
+            raise ResourceNotFoundError("User", user_id)
+        now = now_iso()
+        await self.conn.execute(
+            """
+            INSERT INTO user_quota_overrides (user_id, daily_token_limit, monthly_token_limit, exempt, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (user_id) DO UPDATE SET
+                daily_token_limit = excluded.daily_token_limit,
+                monthly_token_limit = excluded.monthly_token_limit,
+                exempt = excluded.exempt,
+                updated_at = excluded.updated_at
+            """,
+            (
+                user_id,
+                max(0, int(daily_token_limit)) if daily_token_limit is not None else None,
+                max(0, int(monthly_token_limit)) if monthly_token_limit is not None else None,
+                1 if exempt else 0,
+                now,
+            ),
+        )
+        await self.conn.commit()
+        return {
+            "user_id": user_id,
+            "daily_token_limit": int(daily_token_limit) if daily_token_limit is not None else None,
+            "monthly_token_limit": int(monthly_token_limit) if monthly_token_limit is not None else None,
+            "exempt": bool(exempt),
+            "updated_at": now,
+        }
+
+    async def _prune_stale_reservations(self) -> None:
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
+        await self.conn.execute("DELETE FROM quota_reservations WHERE created_at < ?", (cutoff,))
+        await self.conn.commit()
+
+    async def get_user_usage_summary(self, user_id: str, role: str = "USER") -> dict[str, Any]:
+        await self._prune_stale_reservations()
+        cfg = await self.get_quota_config()
+        override = await self.get_user_quota_override(user_id)
+        is_admin_role = role in ("ADMIN", "SUPER_ADMIN")
+
+        exempt = False
+        if override is not None and override["exempt"]:
+            exempt = True
+        elif is_admin_role and cfg["admin_exempt"]:
+            exempt = True
+
+        daily_limit = (
+            override["daily_token_limit"]
+            if (override is not None and override["daily_token_limit"] is not None)
+            else (cfg["admin_daily_tokens"] if is_admin_role else cfg["user_daily_tokens"])
+        )
+        monthly_limit = (
+            override["monthly_token_limit"]
+            if (override is not None and override["monthly_token_limit"] is not None)
+            else (cfg["admin_monthly_tokens"] if is_admin_role else cfg["user_monthly_tokens"])
+        )
+
+        now = datetime.now(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+        async with self.conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(prompt_tokens), 0) AS total_prompt,
+                COALESCE(SUM(completion_tokens), 0) AS total_completion,
+                COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens,
+                COALESCE(SUM(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= ?), 0) AS daily_tokens,
+                COALESCE(SUM(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= ?), 0) AS monthly_tokens,
+                COUNT(*) AS total_requests,
+                COUNT(*) FILTER (WHERE created_at >= ?) AS daily_requests,
+                COUNT(*) FILTER (WHERE created_at >= ?) AS monthly_requests
+            FROM ai_usage_logs
+            WHERE user_id = ?
+            """,
+            (day_start, month_start, day_start, month_start, user_id),
+        ) as c:
+            agg = await c.fetchone()
+
+        async with self.conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(reserved_tokens) FILTER (WHERE created_at >= ?), 0) AS daily_reserved,
+                COALESCE(SUM(reserved_tokens) FILTER (WHERE created_at >= ?), 0) AS monthly_reserved
+            FROM quota_reservations
+            WHERE user_id = ?
+            """,
+            (day_start, month_start, user_id),
+        ) as c:
+            res_row = await c.fetchone()
+
+        async with self.conn.execute(
+            """
+            SELECT provider,
+                   COUNT(*) AS requests,
+                   COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                   COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                   COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens
+            FROM ai_usage_logs
+            WHERE user_id = ? AND created_at >= ?
+            GROUP BY provider
+            ORDER BY total_tokens DESC
+            """,
+            (user_id, month_start),
+        ) as c:
+            by_provider = [
+                {
+                    "provider": r["provider"],
+                    "requests": int(r["requests"] or 0),
+                    "prompt_tokens": int(r["prompt_tokens"] or 0),
+                    "completion_tokens": int(r["completion_tokens"] or 0),
+                    "total_tokens": int(r["total_tokens"] or 0),
+                }
+                for r in await c.fetchall()
+            ]
+
+        daily_used = int(agg["daily_tokens"] or 0) if agg else 0
+        monthly_used = int(agg["monthly_tokens"] or 0) if agg else 0
+        total_prompt = int(agg["total_prompt"] or 0) if agg else 0
+        total_completion = int(agg["total_completion"] or 0) if agg else 0
+        total_used = int(agg["total_tokens"] or 0) if agg else 0
+        daily_reserved = int(res_row["daily_reserved"] or 0) if res_row else 0
+        monthly_reserved = int(res_row["monthly_reserved"] or 0) if res_row else 0
+
+        remaining_daily = max(0, daily_limit - daily_used) if daily_limit > 0 else 0
+        remaining_monthly = max(0, monthly_limit - monthly_used) if monthly_limit > 0 else 0
+        remaining_tokens = None if exempt else min(remaining_daily, remaining_monthly)
+        pct_daily = round(min(100.0, (daily_used / max(1, daily_limit)) * 100.0), 1)
+        pct_monthly = round(min(100.0, (monthly_used / max(1, monthly_limit)) * 100.0), 1)
+
+        return {
+            "enabled": bool(cfg["enabled"]),
+            "exempt": exempt,
+            "role": role,
+            "total_allowance": None if exempt else monthly_limit,
+            "daily_limit": None if exempt else daily_limit,
+            "monthly_limit": None if exempt else monthly_limit,
+            "configured_daily_limit": daily_limit,
+            "configured_monthly_limit": monthly_limit,
+            "used_tokens": monthly_used,
+            "total_tokens": total_used,
+            "prompt_tokens": total_prompt,
+            "completion_tokens": total_completion,
+            "daily_usage": daily_used,
+            "monthly_usage": monthly_used,
+            "daily_reserved": daily_reserved,
+            "monthly_reserved": monthly_reserved,
+            "remaining_daily": None if exempt else remaining_daily,
+            "remaining_monthly": None if exempt else remaining_monthly,
+            "remaining_tokens": remaining_tokens,
+            "usage_percentage": 0.0 if exempt else max(pct_daily, pct_monthly),
+            "daily_percentage": 0.0 if exempt else pct_daily,
+            "monthly_percentage": 0.0 if exempt else pct_monthly,
+            "total_requests": int(agg["total_requests"] or 0) if agg else 0,
+            "daily_requests": int(agg["daily_requests"] or 0) if agg else 0,
+            "monthly_requests": int(agg["monthly_requests"] or 0) if agg else 0,
+            "by_provider": by_provider,
+            "image_token_cost": int(cfg["image_token_cost"]),
+            "research_token_reserve": int(cfg["research_token_reserve"]),
+        }
+
+    async def reserve_user_tokens(
+        self,
+        user_id: str,
+        role: str,
+        *,
+        estimated_tokens: int,
+        feature: str = "chat",
+    ) -> str | None:
+        """Atomically check quota across all providers and insert a temporary reservation row."""
+        summary = await self.get_user_usage_summary(user_id, role)
+        if not summary["enabled"] or summary["exempt"]:
+            return ""
+        reserve_amt = max(1, int(estimated_tokens))
+        d_lim = int(summary["configured_daily_limit"])
+        m_lim = int(summary["configured_monthly_limit"])
+        d_proj = int(summary["daily_usage"]) + int(summary["daily_reserved"])
+        m_proj = int(summary["monthly_usage"]) + int(summary["monthly_reserved"])
+        # Allow if under both caps (even a single small request when remaining > 0)
+        if d_proj >= d_lim or m_proj >= m_lim:
+            return None
+
+        rid = _new_id()
+        now = now_iso()
+        await self.conn.execute(
+            """
+            INSERT INTO quota_reservations (id, user_id, reserved_tokens, feature, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (rid, user_id, reserve_amt, feature[:40], now),
+        )
+        await self.conn.commit()
+        return rid
+
+    async def release_token_reservation(self, reservation_id: str | None) -> None:
+        """Release reservation once actual tokens are logged in ai_usage_logs or upon pre-output failure."""
+        if not reservation_id:
+            return
+        await self.conn.execute("DELETE FROM quota_reservations WHERE id = ?", (reservation_id,))
+        await self.conn.commit()
+
+    async def get_admin_quota_overview(self) -> dict[str, Any]:
+        cfg = await self.get_quota_config()
+        now = datetime.now(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+        async with self.conn.execute(
+            """
+            SELECT u.id, u.full_name, u.email, u.role, u.status,
+                   COALESCE(SUM(a.prompt_tokens + a.completion_tokens) FILTER (WHERE a.created_at >= ?), 0) AS daily_tokens,
+                   COALESCE(SUM(a.prompt_tokens + a.completion_tokens) FILTER (WHERE a.created_at >= ?), 0) AS monthly_tokens,
+                   COALESCE(SUM(a.prompt_tokens + a.completion_tokens), 0) AS total_tokens,
+                   COUNT(a.id) AS total_requests,
+                   o.daily_token_limit, o.monthly_token_limit, o.exempt
+            FROM users u
+            LEFT JOIN ai_usage_logs a ON a.user_id = u.id
+            LEFT JOIN user_quota_overrides o ON o.user_id = u.id
+            WHERE u.status != 'deleted'
+            GROUP BY u.id, u.full_name, u.email, u.role, u.status, o.daily_token_limit, o.monthly_token_limit, o.exempt
+            ORDER BY monthly_tokens DESC, u.created_at DESC
+            LIMIT 50
+            """,
+            (day_start, month_start),
+        ) as c:
+            users_usage = [
+                {
+                    "user_id": r["id"],
+                    "full_name": r["full_name"],
+                    "email": r["email"],
+                    "role": r["role"],
+                    "status": r["status"],
+                    "daily_tokens": int(r["daily_tokens"] or 0),
+                    "monthly_tokens": int(r["monthly_tokens"] or 0),
+                    "total_tokens": int(r["total_tokens"] or 0),
+                    "total_requests": int(r["total_requests"] or 0),
+                    "daily_token_limit": int(r["daily_token_limit"]) if r["daily_token_limit"] is not None else None,
+                    "monthly_token_limit": int(r["monthly_token_limit"]) if r["monthly_token_limit"] is not None else None,
+                    "exempt": bool(r["exempt"]),
+                }
+                for r in await c.fetchall()
+            ]
+
+        async with self.conn.execute(
+            """
+            SELECT provider,
+                   COUNT(*) AS requests,
+                   COALESCE(SUM(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= ?), 0) AS daily_tokens,
+                   COALESCE(SUM(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= ?), 0) AS monthly_tokens
+            FROM ai_usage_logs
+            GROUP BY provider
+            ORDER BY monthly_tokens DESC
+            """,
+            (day_start, month_start),
+        ) as c:
+            by_provider = [
+                {
+                    "provider": r["provider"],
+                    "requests": int(r["requests"] or 0),
+                    "daily_tokens": int(r["daily_tokens"] or 0),
+                    "monthly_tokens": int(r["monthly_tokens"] or 0),
+                }
+                for r in await c.fetchall()
+            ]
+
+        guest_stats = await self.get_admin_guest_stats()
+        return {
+            "settings": cfg,
+            "users_usage": users_usage,
+            "by_provider": by_provider,
+            "guest_summary": {
+                "enabled": guest_stats["enabled"],
+                "request_limit": guest_stats["request_limit"],
+                "total_sessions": guest_stats["total_sessions"],
+                "total_requests": guest_stats["total_requests"],
+                "total_tokens": guest_stats["total_tokens"],
+            },
+        }

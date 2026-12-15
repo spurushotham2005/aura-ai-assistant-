@@ -364,6 +364,25 @@ CREATE INDEX IF NOT EXISTS idx_guest_sessions_status_created
 CREATE INDEX IF NOT EXISTS idx_guest_sessions_ip_created
     ON public.guest_sessions(ip_hash, created_at);
 
+CREATE TABLE IF NOT EXISTS public.user_quota_overrides (
+    user_id TEXT PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
+    daily_token_limit INTEGER,
+    monthly_token_limit INTEGER,
+    exempt INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.quota_reservations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    reserved_tokens INTEGER NOT NULL DEFAULT 0,
+    feature TEXT NOT NULL DEFAULT 'chat',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quota_reservations_user_created
+    ON public.quota_reservations(user_id, created_at);
+
 -- ============================================================================
 -- Row Level Security (RLS) Helpers & Private Isolation Policies
 -- ============================================================================
@@ -412,6 +431,8 @@ ALTER TABLE public.ai_usage_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.generated_images ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.guest_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_quota_overrides ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.quota_reservations ENABLE ROW LEVEL SECURITY;
 
 -- Private workspace isolation policies (strict per-user ownership)
 DROP POLICY IF EXISTS aura_conversations_owner ON public.conversations;
@@ -560,3 +581,13 @@ DROP POLICY IF EXISTS aura_guest_sessions_admin_only ON public.guest_sessions;
 CREATE POLICY aura_guest_sessions_admin_only ON public.guest_sessions
     FOR SELECT
     USING (public.aura_is_admin());
+
+DROP POLICY IF EXISTS aura_user_quota_overrides_self_or_admin ON public.user_quota_overrides;
+CREATE POLICY aura_user_quota_overrides_self_or_admin ON public.user_quota_overrides
+    FOR SELECT
+    USING (user_id = public.aura_actor_user_id() OR public.aura_is_admin());
+
+DROP POLICY IF EXISTS aura_quota_reservations_self_or_admin ON public.quota_reservations;
+CREATE POLICY aura_quota_reservations_self_or_admin ON public.quota_reservations
+    FOR SELECT
+    USING (user_id = public.aura_actor_user_id() OR public.aura_is_admin());

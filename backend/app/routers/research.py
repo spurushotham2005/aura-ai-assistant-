@@ -15,6 +15,7 @@ from app.db.auth_repository import AuthRepository
 from app.db.repository import AuraRepository
 from app.routers.deps import (
     get_app_settings,
+    get_auth_repo,
     get_current_user,
     get_repo,
     get_research_orchestrator,
@@ -61,6 +62,7 @@ async def run_research_stream(
     current_user: dict[str, Any] = Depends(get_current_user),
     research_orchestrator: ResearchOrchestrator = Depends(get_research_orchestrator),
     repo: AuraRepository = Depends(get_repo),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
 ) -> StreamingResponse:
     """Execute Stage 7 research and stream status steps, markdown tokens, citations, and report artifact."""
     query = (payload.query or "").strip()
@@ -73,6 +75,19 @@ async def run_research_stream(
         )
 
     user_id = current_user["id"]
+    quota_cfg = await auth_repo.get_quota_config()
+    reservation_id = await auth_repo.reserve_user_tokens(
+        user_id,
+        str(current_user.get("role") or "USER"),
+        estimated_tokens=int(quota_cfg["research_token_reserve"]),
+        feature="research",
+    )
+    if reservation_id is None:
+        raise AuraError(
+            "You have reached your token usage limit. Please wait for your quota to reset or contact an administrator.",
+            code="TOKEN_QUOTA_EXCEEDED",
+            status_code=429,
+        )
     effective_query = query or f"Summarize this website: {target_url}"
     preferences = await repo.get_preferences(user_id=user_id)
     memories: list[dict[str, Any]] = []
@@ -100,6 +115,23 @@ async def run_research_stream(
                     citations = list(ev.data.get("citations") or [])
                     sub_questions = list(ev.data.get("sub_questions") or [])
                     mode = str(ev.data.get("research_mode") or payload.mode)
+                    p_tok = int(ev.data.get("prompt_tokens") or 0)
+                    c_tok = int(ev.data.get("completion_tokens") or 0)
+                    if p_tok + c_tok > 0:
+                        try:
+                            await auth_repo.log_ai_usage(
+                                user_id=user_id,
+                                conversation_id=payload.conversation_id,
+                                agent_id="research",
+                                provider=str(ev.data.get("provider") or "groq"),
+                                model=str(ev.data.get("model") or ""),
+                                feature="research",
+                                success=True,
+                                prompt_tokens=p_tok,
+                                completion_tokens=c_tok,
+                            )
+                        except Exception:
+                            pass
                     yield _format_sse(
                         "artifact",
                         {
@@ -127,8 +159,8 @@ async def run_research_stream(
                                 "fallback_used": ev.data.get("fallback_used", False),
                             },
                             "usage": {
-                                "prompt_tokens": int(ev.data.get("prompt_tokens") or 0),
-                                "completion_tokens": int(ev.data.get("completion_tokens") or 0),
+                                "prompt_tokens": p_tok,
+                                "completion_tokens": c_tok,
                             },
                         },
                     )
@@ -145,6 +177,8 @@ async def run_research_stream(
                 "error",
                 {"code": "RESEARCH_STREAM_ERROR", "message": sanitize_error_message(str(exc))},
             )
+        finally:
+            await auth_repo.release_token_reservation(reservation_id)
 
     return StreamingResponse(
         event_generator(),
@@ -163,9 +197,23 @@ async def summarize_webpage(
     current_user: dict[str, Any] = Depends(get_current_user),
     research_orchestrator: ResearchOrchestrator = Depends(get_research_orchestrator),
     repo: AuraRepository = Depends(get_repo),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
 ) -> SummarizeUrlResponse:
     """Safely fetch and summarize a public webpage (blocking local/private IPs and auth bypass)."""
     user_id = current_user["id"]
+    quota_cfg = await auth_repo.get_quota_config()
+    reservation_id = await auth_repo.reserve_user_tokens(
+        user_id,
+        str(current_user.get("role") or "USER"),
+        estimated_tokens=int(quota_cfg["research_token_reserve"]),
+        feature="research",
+    )
+    if reservation_id is None:
+        raise AuraError(
+            "You have reached your token usage limit. Please wait for your quota to reset or contact an administrator.",
+            code="TOKEN_QUOTA_EXCEEDED",
+            status_code=429,
+        )
     question = (payload.question or "").strip()
     query = (
         f"Analyze {payload.url} and answer: {question}"
@@ -178,22 +226,42 @@ async def summarize_webpage(
     citations: list[dict[str, Any]] = []
     report: dict[str, Any] | None = None
 
-    async for ev in research_orchestrator.execute_research(
-        repo=repo,
-        user_id=user_id,
-        query=query,
-        explicit_mode="webpage",
-        target_url=payload.url,
-        conversation_id=payload.conversation_id,
-        provider=payload.provider,
-        model=payload.model,
-        preferences=preferences,
-        save_report=payload.save_report,
-    ):
-        if ev.event == "_internal_complete":
-            full_text = str(ev.data.get("full_text") or "")
-            citations = list(ev.data.get("citations") or [])
-            report = ev.data.get("research_report")
+    try:
+        async for ev in research_orchestrator.execute_research(
+            repo=repo,
+            user_id=user_id,
+            query=query,
+            explicit_mode="webpage",
+            target_url=payload.url,
+            conversation_id=payload.conversation_id,
+            provider=payload.provider,
+            model=payload.model,
+            preferences=preferences,
+            save_report=payload.save_report,
+        ):
+            if ev.event == "_internal_complete":
+                full_text = str(ev.data.get("full_text") or "")
+                citations = list(ev.data.get("citations") or [])
+                report = ev.data.get("research_report")
+                p_tok = int(ev.data.get("prompt_tokens") or 0)
+                c_tok = int(ev.data.get("completion_tokens") or 0)
+                if p_tok + c_tok > 0:
+                    try:
+                        await auth_repo.log_ai_usage(
+                            user_id=user_id,
+                            conversation_id=payload.conversation_id,
+                            agent_id="research",
+                            provider=str(ev.data.get("provider") or "groq"),
+                            model=str(ev.data.get("model") or ""),
+                            feature="research",
+                            success=True,
+                            prompt_tokens=p_tok,
+                            completion_tokens=c_tok,
+                        )
+                    except Exception:
+                        pass
+    finally:
+        await auth_repo.release_token_reservation(reservation_id)
 
     primary_source = citations[0] if citations else {}
     return SummarizeUrlResponse(

@@ -374,6 +374,25 @@ CREATE INDEX IF NOT EXISTS idx_guest_sessions_status_created
     ON guest_sessions(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_guest_sessions_ip_created
     ON guest_sessions(ip_hash, created_at);
+
+CREATE TABLE IF NOT EXISTS user_quota_overrides (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    daily_token_limit INTEGER,
+    monthly_token_limit INTEGER,
+    exempt INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quota_reservations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reserved_tokens INTEGER NOT NULL DEFAULT 0,
+    feature TEXT NOT NULL DEFAULT 'chat',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quota_reservations_user_created
+    ON quota_reservations(user_id, created_at);
 """
 
 _LIKE_RE = re.compile(r"\bLIKE\b", re.IGNORECASE)

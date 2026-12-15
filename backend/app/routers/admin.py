@@ -23,8 +23,10 @@ from app.routers.deps import (
 )
 from app.schemas.admin import (
     AdminGuestSettingsUpdate,
+    AdminQuotaSettingsUpdate,
     AdminSupportInspectRequest,
     AdminUserDeleteRequest,
+    AdminUserQuotaOverrideUpdate,
     AdminUserRoleUpdate,
     AdminUserStatusUpdate,
 )
@@ -256,6 +258,66 @@ async def admin_guest_overview(
 ) -> dict[str, Any]:
     """Return guest mode configuration and aggregated usage/conversion statistics."""
     return await auth_repo.get_admin_guest_stats()
+
+
+@router.get("/quotas")
+async def admin_quota_overview(
+    _admin: dict[str, Any] = Depends(get_current_admin),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+) -> dict[str, Any]:
+    """Return global token quota settings, per-user usage/overrides, provider totals, and guest summary."""
+    return await auth_repo.get_admin_quota_overview()
+
+
+@router.patch("/quotas/settings")
+async def admin_update_quota_settings(
+    payload: AdminQuotaSettingsUpdate,
+    request: Request,
+    current_admin: dict[str, Any] = Depends(get_current_admin),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+) -> dict[str, Any]:
+    """Update global daily/monthly token limits and feature token costs (audited)."""
+    patch = {k: v for k, v in payload.model_dump().items() if v is not None}
+    updated = await auth_repo.update_quota_config(patch)
+    ip_addr, _ua = extract_client_meta(request)
+    await auth_repo.log_admin_action(
+        actor_user_id=current_admin["id"],
+        actor_email=current_admin.get("email") or current_admin["id"],
+        action="QUOTA_SETTINGS_UPDATED",
+        target_type="app_settings",
+        target_id="usage_quotas",
+        details=updated,
+        ip_address=ip_addr,
+    )
+    return await auth_repo.get_admin_quota_overview()
+
+
+@router.patch("/users/{user_id}/quota")
+async def admin_update_user_quota(
+    user_id: str,
+    payload: AdminUserQuotaOverrideUpdate,
+    request: Request,
+    current_admin: dict[str, Any] = Depends(get_current_admin),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+) -> dict[str, Any]:
+    """Configure per-user daily/monthly token limits or exemption override (audited)."""
+    override = await auth_repo.set_user_quota_override(
+        user_id,
+        daily_token_limit=payload.daily_token_limit,
+        monthly_token_limit=payload.monthly_token_limit,
+        exempt=payload.exempt,
+    )
+    ip_addr, _ua = extract_client_meta(request)
+    await auth_repo.log_admin_action(
+        actor_user_id=current_admin["id"],
+        actor_email=current_admin.get("email") or current_admin["id"],
+        action="USER_QUOTA_UPDATED",
+        target_type="user",
+        target_id=user_id,
+        details=override,
+        ip_address=ip_addr,
+    )
+    return override
 
 
 @router.patch("/guest/settings")

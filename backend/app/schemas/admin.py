@@ -38,3 +38,24 @@ class AdminGuestSettingsUpdate(BaseModel):
 
     enabled: bool
     request_limit: int = Field(..., ge=1, le=100)
+
+
+class AdminQuotaSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    user_daily_tokens: int | None = Field(default=None, ge=100, le=50_000_000)
+    user_monthly_tokens: int | None = Field(default=None, ge=100, le=500_000_000)
+    admin_exempt: bool | None = None
+    admin_daily_tokens: int | None = Field(default=None, ge=1000, le=100_000_000)
+    admin_monthly_tokens: int | None = Field(default=None, ge=1000, le=1_000_000_000)
+    image_token_cost: int | None = Field(default=None, ge=100, le=100_000)
+    research_token_reserve: int | None = Field(default=None, ge=100, le=100_000)
+
+
+class AdminUserQuotaOverrideUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    daily_token_limit: int | None = Field(default=None, ge=0, le=50_000_000)
+    monthly_token_limit: int | None = Field(default=None, ge=0, le=500_000_000)
+    exempt: bool = False

@@ -58,6 +58,55 @@ export function GuestUsageBar({ guestSession, onSignIn, onCreateAccount }) {
   );
 }
 
+export function AccountUsageBar({ usage, isAdmin = false, onOpenAdmin }) {
+  if (!usage) return null;
+  const exempt = Boolean(usage.exempt);
+  const dailyUsed = Math.max(0, Number(usage.daily_usage || 0));
+  const monthlyUsed = Math.max(0, Number(usage.monthly_usage || 0));
+  const dailyLimit = Number(usage.daily_limit || usage.configured_daily_limit || 0);
+  const monthlyLimit = Number(usage.monthly_limit || usage.configured_monthly_limit || 0);
+  const remaining = usage.remaining_tokens;
+  const pct = exempt ? 100 : Math.max(0, Math.min(100, Math.round(100 - Number(usage.usage_percentage || 0))));
+  const nearCap = !exempt && Number(usage.usage_percentage || 0) >= 85;
+
+  const fmt = (n) => Number(n || 0).toLocaleString();
+
+  return (
+    <div
+      className={`guest-usage-bar ${nearCap ? 'guest-usage-bar--exhausted' : ''}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="guest-usage-main">
+        <div className="guest-usage-copy">
+          <span className="guest-usage-text">
+            {exempt
+              ? `Usage: ${fmt(dailyUsed)} today · ${fmt(monthlyUsed)} this month (Admin Exempt)`
+              : `Tokens Remaining: ${fmt(remaining)} · Used ${fmt(dailyUsed)}/${fmt(dailyLimit)} today (${fmt(monthlyUsed)}/${fmt(monthlyLimit)} mo)`}
+          </span>
+          <div
+            className="guest-usage-track"
+            role="progressbar"
+            aria-label={exempt ? 'Admin exempt token usage' : 'Remaining account token allowance'}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct}
+          >
+            <span className="guest-usage-fill" style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+        {isAdmin && onOpenAdmin && (
+          <div className="guest-usage-actions">
+            <button type="button" className="guest-usage-cta" onClick={onOpenAdmin}>
+              Admin Usage
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const FEATURE_LABELS = {
   history: 'Saved Chat History',
   memory: 'Personalized Memory',

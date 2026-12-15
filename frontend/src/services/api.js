@@ -154,6 +154,7 @@ export const api = {
   auth: {
     getProvidersStatus: () => request('/api/auth/providers-status'),
     getSession: () => request('/api/auth/session'),
+    getUsage: () => request('/api/auth/usage'),
     getProfile: () => request('/api/auth/me'),
     registerEmail: (data) =>
       request('/api/auth/register/email', { method: 'POST', body: JSON.stringify(data) }),
@@ -217,6 +218,14 @@ export const api = {
     getGuestOverview: () => request('/api/admin/guest'),
     updateGuestSettings: (data) =>
       request('/api/admin/guest/settings', { method: 'PATCH', body: JSON.stringify(data) }),
+    getQuotas: () => request('/api/admin/quotas'),
+    updateQuotaSettings: (data) =>
+      request('/api/admin/quotas/settings', { method: 'PATCH', body: JSON.stringify(data) }),
+    updateUserQuota: (userId, data) =>
+      request(`/api/admin/users/${encodeURIComponent(userId)}/quota`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }),
     inspectConversation: (conversationId, ticketReason) =>
       request(`/api/admin/support/inspect-conversation/${conversationId}`, {
         method: 'POST',

@@ -119,6 +119,16 @@ export function AdminPortal({
   const [guestEnabledDraft, setGuestEnabledDraft] = useState(true);
   const [guestLimitDraft, setGuestLimitDraft] = useState(5);
   const [guestSaving, setGuestSaving] = useState(false);
+  const [quotaOverview, setQuotaOverview] = useState(null);
+  const [quotaDraft, setQuotaDraft] = useState({
+    enabled: true,
+    user_daily_tokens: 50000,
+    user_monthly_tokens: 500000,
+    admin_exempt: true,
+    image_token_cost: 4000,
+    research_token_reserve: 2500,
+  });
+  const [quotaSaving, setQuotaSaving] = useState(false);
 
   // Audited support conversation inspection
   const [supportConvId, setSupportConvId] = useState('');
@@ -152,14 +162,26 @@ export function AdminPortal({
         const res = await api.admin.listAuditLogs(auditSearch);
         setAuditLogs(res);
       } else if (route === '/admin/settings') {
-        const [res, gStats] = await Promise.all([
+        const [res, gStats, qStats] = await Promise.all([
           api.admin.getSettings(),
           api.admin.getGuestOverview(),
+          api.admin.getQuotas(),
         ]);
         setAdminSettings(res);
         setGuestStats(gStats);
         setGuestEnabledDraft(Boolean(gStats?.enabled));
         setGuestLimitDraft(Number(gStats?.request_limit || 5));
+        setQuotaOverview(qStats);
+        if (qStats?.settings) {
+          setQuotaDraft({
+            enabled: Boolean(qStats.settings.enabled),
+            user_daily_tokens: Number(qStats.settings.user_daily_tokens || 50000),
+            user_monthly_tokens: Number(qStats.settings.user_monthly_tokens || 500000),
+            admin_exempt: Boolean(qStats.settings.admin_exempt),
+            image_token_cost: Number(qStats.settings.image_token_cost || 4000),
+            research_token_reserve: Number(qStats.settings.research_token_reserve || 2500),
+          });
+        }
       }
     } catch (err) {
       onNotify?.(err.message || 'Failed to load admin telemetry', 'error');
@@ -211,6 +233,27 @@ export function AdminPortal({
       </div>
     );
   }
+
+  const handleSaveQuotaSettings = async (e) => {
+    e.preventDefault();
+    setQuotaSaving(true);
+    try {
+      const updated = await api.admin.updateQuotaSettings({
+        enabled: quotaDraft.enabled,
+        user_daily_tokens: Math.max(100, Number(quotaDraft.user_daily_tokens) || 50000),
+        user_monthly_tokens: Math.max(100, Number(quotaDraft.user_monthly_tokens) || 500000),
+        admin_exempt: quotaDraft.admin_exempt,
+        image_token_cost: Math.max(100, Number(quotaDraft.image_token_cost) || 4000),
+        research_token_reserve: Math.max(100, Number(quotaDraft.research_token_reserve) || 2500),
+      });
+      setQuotaOverview(updated);
+      onNotify?.('Token quota settings updated cleanly');
+    } catch (err) {
+      onNotify?.(err.message || 'Could not update token quota settings', 'error');
+    } finally {
+      setQuotaSaving(false);
+    }
+  };
 
   const handleSaveGuestSettings = async (e) => {
     e.preventDefault();
@@ -603,84 +646,7 @@ export function AdminPortal({
                                     <UserCheck size={13} />
                                   )}
                                 </button>
-                                {guestStats && (
-                <div className="adm-panel">
-                  <div className="adm-panel-head">
-                    <h3>Guest Mode Controls &amp; Usage</h3>
-                    <span className={`adm-pill ${guestStats.enabled ? 'adm-pill--ok' : 'adm-pill--warn'}`}>
-                      {guestStats.enabled ? 'Enabled' : 'Disabled'}
-                    </span>
-                  </div>
-                  <p className="adm-subtext">
-                    Configure anonymous visitor access and monitor guest session consumption and
-                    account conversions across all chat providers.
-                  </p>
-                  <form onSubmit={handleSaveGuestSettings} className="adm-guest-form">
-                    <label className="adm-guest-toggle">
-                      <input
-                        type="checkbox"
-                        checked={guestEnabledDraft}
-                        onChange={(e) => setGuestEnabledDraft(e.target.checked)}
-                      />
-                      <span>Allow visitors to try AURA AI as guests</span>
-                    </label>
-                    <div className="adm-guest-limit-row">
-                      <label htmlFor="adm-guest-limit-input">Requests per guest</label>
-                      <input
-                        id="adm-guest-limit-input"
-                        type="number"
-                        className="adm-input"
-                        min={1}
-                        max={100}
-                        value={guestLimitDraft}
-                        onChange={(e) => setGuestLimitDraft(e.target.value)}
-                      />
-                      <button
-                        type="submit"
-                        className="adm-refresh-btn"
-                        disabled={guestSaving}
-                      >
-                        <span>{guestSaving ? 'Saving...' : 'Save Guest Settings'}</span>
-                      </button>
-                    </div>
-                  </form>
-                  <div className="adm-mini-grid" style={{ marginTop: 14 }}>
-                    <div>
-                      <span>Total Guest Sessions</span>
-                      <strong>{guestStats.total_sessions}</strong>
-                    </div>
-                    <div>
-                      <span>Active / Exhausted</span>
-                      <strong>
-                        {guestStats.active_sessions} / {guestStats.exhausted_sessions}
-                      </strong>
-                    </div>
-                    <div>
-                      <span>Converted to Accounts</span>
-                      <strong>
-                        {guestStats.converted_sessions} ({guestStats.conversion_rate}%)
-                      </strong>
-                    </div>
-                    <div>
-                      <span>Guest AI Consumption</span>
-                      <strong>
-                        {guestStats.total_requests} req · {guestStats.total_tokens} tok
-                      </strong>
-                    </div>
-                  </div>
-                  {Array.isArray(guestStats.by_provider) && guestStats.by_provider.length > 0 && (
-                    <div className="adm-models-pills" style={{ marginTop: 12 }}>
-                      {guestStats.by_provider.map((row) => (
-                        <span key={`${row.provider}-${row.model}`} className="adm-pill">
-                          {row.provider}/{row.model}: {row.requests} req · {row.total_tokens} tok
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {currentUser.role === 'SUPER_ADMIN' && (
+                                {currentUser.role === 'SUPER_ADMIN' && (
                                   <button
                                     type="button"
                                     className="adm-mini-btn adm-mini-btn--danger"
@@ -1020,6 +986,118 @@ export function AdminPortal({
                   ))}
                 </div>
               </div>
+
+              {quotaOverview && (
+                <div className="adm-panel">
+                  <div className="adm-panel-head">
+                    <h3>Token Usage &amp; Quota Controls</h3>
+                    <span className={`adm-pill ${quotaDraft.enabled ? 'adm-pill--ok' : 'adm-pill--warn'}`}>
+                      {quotaDraft.enabled ? 'Enforced' : 'Disabled'}
+                    </span>
+                  </div>
+                  <form onSubmit={handleSaveQuotaSettings} className="adm-guest-form">
+                    <label className="adm-guest-toggle">
+                      <input
+                        type="checkbox"
+                        checked={quotaDraft.enabled}
+                        onChange={(e) => setQuotaDraft((p) => ({ ...p, enabled: e.target.checked }))}
+                      />
+                      <span>Enforce daily &amp; monthly token quotas for USER accounts</span>
+                    </label>
+                    <label className="adm-guest-toggle">
+                      <input
+                        type="checkbox"
+                        checked={quotaDraft.admin_exempt}
+                        onChange={(e) => setQuotaDraft((p) => ({ ...p, admin_exempt: e.target.checked }))}
+                      />
+                      <span>Exempt ADMIN / SUPER_ADMIN accounts from token caps</span>
+                    </label>
+                    <div className="adm-mini-grid">
+                      <div>
+                        <span>User Daily Limit</span>
+                        <input
+                          type="number"
+                          className="adm-input"
+                          min={100}
+                          value={quotaDraft.user_daily_tokens}
+                          onChange={(e) => setQuotaDraft((p) => ({ ...p, user_daily_tokens: e.target.value }))}
+                        />
+                      </div>
+                      <div>
+                        <span>User Monthly Limit</span>
+                        <input
+                          type="number"
+                          className="adm-input"
+                          min={100}
+                          value={quotaDraft.user_monthly_tokens}
+                          onChange={(e) => setQuotaDraft((p) => ({ ...p, user_monthly_tokens: e.target.value }))}
+                        />
+                      </div>
+                      <div>
+                        <span>Image Token Cost</span>
+                        <input
+                          type="number"
+                          className="adm-input"
+                          min={100}
+                          value={quotaDraft.image_token_cost}
+                          onChange={(e) => setQuotaDraft((p) => ({ ...p, image_token_cost: e.target.value }))}
+                        />
+                      </div>
+                      <div>
+                        <span>Research Reserve</span>
+                        <input
+                          type="number"
+                          className="adm-input"
+                          min={100}
+                          value={quotaDraft.research_token_reserve}
+                          onChange={(e) => setQuotaDraft((p) => ({ ...p, research_token_reserve: e.target.value }))}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <button type="submit" className="adm-refresh-btn" disabled={quotaSaving}>
+                        <span>{quotaSaving ? 'Saving...' : 'Save Quota Settings'}</span>
+                      </button>
+                    </div>
+                  </form>
+                  {Array.isArray(quotaOverview.by_provider) && quotaOverview.by_provider.length > 0 && (
+                    <div className="adm-models-pills" style={{ marginTop: 12 }}>
+                      {quotaOverview.by_provider.map((p) => (
+                        <span key={p.provider} className="adm-pill">
+                          {p.provider}: {Number(p.daily_tokens || 0).toLocaleString()} today ·{' '}
+                          {Number(p.monthly_tokens || 0).toLocaleString()} mo
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {Array.isArray(quotaOverview.users_usage) && quotaOverview.users_usage.length > 0 && (
+                    <div className="adm-table-wrap" style={{ marginTop: 14 }}>
+                      <table className="adm-table">
+                        <thead>
+                          <tr>
+                            <th>User</th>
+                            <th>Role</th>
+                            <th>Today</th>
+                            <th>Month</th>
+                            <th>Total</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {quotaOverview.users_usage.slice(0, 15).map((u) => (
+                            <tr key={u.user_id}>
+                              <td>{u.email || u.full_name}</td>
+                              <td>{u.role}</td>
+                              <td>{Number(u.daily_tokens || 0).toLocaleString()}</td>
+                              <td>{Number(u.monthly_tokens || 0).toLocaleString()}</td>
+                              <td>{Number(u.total_tokens || 0).toLocaleString()}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {guestStats && (
                 <div className="adm-panel">

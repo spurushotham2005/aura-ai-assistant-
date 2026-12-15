@@ -223,6 +223,18 @@ async def refresh_session_tokens(
     )
 
 
+@router.get("/usage")
+async def get_my_token_usage(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+) -> dict[str, Any]:
+    """Return strictly the authenticated user's own token usage and remaining quota."""
+    return await auth_repo.get_user_usage_summary(
+        current_user["id"],
+        str(current_user.get("role") or "USER"),
+    )
+
+
 @router.get("/me", response_model=ProfileDetailResponse)
 async def get_current_profile(
     request: Request,
