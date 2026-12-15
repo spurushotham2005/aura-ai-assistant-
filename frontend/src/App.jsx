@@ -283,6 +283,8 @@ export default function App() {
   const composerInputRef = useRef(null);
   const composerPulseTimerRef = useRef(null);
   const lastSearchRef = useRef('');
+  const authEpochRef = useRef(0);
+  const authVerifyPromiseRef = useRef(null);
   popoutTargetRef.current = popoutTarget;
   messagesLengthRef.current = messages.length;
 
@@ -681,6 +683,7 @@ export default function App() {
 
   const handleAuthSuccess = useCallback(
     (payload, targetPath = '/dashboard') => {
+      authEpochRef.current += 1;
       if (payload?.csrf_token) {
         setInMemoryCsrfToken(payload.csrf_token);
       }
@@ -709,6 +712,7 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(async () => {
+    authEpochRef.current += 1;
     try {
       await api.auth.logout();
     } catch {
@@ -749,23 +753,51 @@ export default function App() {
   // Bootstrap authentication session & provider availability cleanly (no localStorage tokens)
   useEffect(() => {
     let cancelled = false;
+    const bootEpoch = authEpochRef.current;
+
     setUnauthorizedHandler(() => {
-      setInMemoryCsrfToken('');
-      setAuthSession({
-        loading: false,
-        authenticated: false,
-        user: null,
-        isAdminSession: false,
-      });
-      clearWorkspaceState();
+      const checkEpoch = authEpochRef.current;
+      // Confirm with /api/auth/session (single-flight) before dropping auth state so a single
+      // stale or racing 401 never bounces a validly signed-in user back to /login.
+      if (!authVerifyPromiseRef.current) {
+        authVerifyPromiseRef.current = api.auth
+          .getSession()
+          .then((sess) => {
+            if (cancelled || authEpochRef.current !== checkEpoch) return;
+            if (sess?.authenticated && sess?.user) {
+              if (sess.csrf_token) setInMemoryCsrfToken(sess.csrf_token);
+              setAuthSession({
+                loading: false,
+                authenticated: true,
+                user: sess.user,
+                isAdminSession: Boolean(sess.is_admin_session),
+              });
+              return;
+            }
+            setInMemoryCsrfToken('');
+            setAuthSession({
+              loading: false,
+              authenticated: false,
+              user: null,
+              isAdminSession: false,
+            });
+            clearWorkspaceState();
+          })
+          .catch(() => {
+            // Keep existing state on transient network failure instead of forcing a login loop.
+          })
+          .finally(() => {
+            authVerifyPromiseRef.current = null;
+          });
+      }
     });
 
     Promise.all([
       api.auth.getProvidersStatus().catch(() => null),
-      api.auth.getSession().catch(() => ({ authenticated: false, user: null, is_admin_session: false })),
+      api.auth.getSession().catch(() => null),
       api.guest.getSession().catch(() => null),
     ]).then(([provStat, sess, gSess]) => {
-      if (cancelled) return;
+      if (cancelled || authEpochRef.current !== bootEpoch) return;
       if (provStat) setProvidersStatus(provStat);
       if (sess?.csrf_token) setInMemoryCsrfToken(sess.csrf_token);
       const isAuthenticated = Boolean(sess?.authenticated && sess?.user);

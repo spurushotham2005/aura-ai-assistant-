@@ -6,7 +6,22 @@ import { normalizeRecordedAudioMeta } from './voiceUtils';
  * Never persists auth tokens inside localStorage or sessionStorage.
  */
 
-export const API_BASE = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '');
+export const RAW_API_BASE = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '');
+
+function resolveHttpApiBase() {
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    const host = window.location.hostname.toLowerCase();
+    // On Vercel deployments, route REST/SSE traffic through same-origin vercel.json rewrites
+    // so HttpOnly session cookies stay strictly first-party (preventing browser third-party
+    // cookie blocking and login redirect loops).
+    if (host.endsWith('.vercel.app')) {
+      return '';
+    }
+  }
+  return RAW_API_BASE;
+}
+
+export const API_BASE = resolveHttpApiBase();
 
 export function buildApiUrl(path = '') {
   if (!path) return '';
@@ -101,7 +116,8 @@ async function request(path, options = {}) {
   if (
     res.status === 401 &&
     !_retriedAfterRefresh &&
-    !path.startsWith('/api/auth/')
+    !path.startsWith('/api/auth/') &&
+    !path.startsWith('/api/guest/')
   ) {
     const refreshedOk = await performSingleFlightRefresh();
     if (refreshedOk) {
@@ -109,7 +125,12 @@ async function request(path, options = {}) {
     }
   }
 
-  if (res.status === 401 && unauthorizedHandler && !path.startsWith('/api/auth/')) {
+  if (
+    res.status === 401 &&
+    unauthorizedHandler &&
+    !path.startsWith('/api/auth/') &&
+    !path.startsWith('/api/guest/')
+  ) {
     unauthorizedHandler(payload?.error?.code || 'UNAUTHORIZED');
   }
 
@@ -356,8 +377,8 @@ export const api = {
 
 export function buildVoiceWebSocketUrl(wsPath, queryParams = {}) {
   let wsOrigin = '';
-  if (API_BASE) {
-    wsOrigin = API_BASE.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  if (RAW_API_BASE) {
+    wsOrigin = RAW_API_BASE.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
   } else {
     const proto = typeof window !== 'undefined' && window.location?.protocol === 'https:' ? 'wss:' : 'ws:';
     const host =

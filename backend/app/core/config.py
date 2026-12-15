@@ -485,10 +485,19 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
-        origins = [o.strip().rstrip("/") for o in self.cors_origins_raw.split(",") if o.strip()]
+        origins = [o.strip().rstrip("/") for o in self.cors_origins_raw.split(",") if o.strip() and o.strip() != "*"]
         front = (self.frontend_origin or "").strip().rstrip("/")
-        if front and front not in origins:
+        if front and front != "*" and front not in origins:
             origins.append(front)
+        # Ensure known deployed Vercel production origins remain allowed alongside FRONTEND_ORIGIN
+        # without ever using a wildcard origin alongside allow_credentials=True.
+        if self.app_env.lower() == "production" or any(".vercel.app" in o.lower() for o in origins):
+            for vercel_origin in (
+                "https://aura-ai-assistant-ten.vercel.app",
+                "https://aura-ai-assistant-fgzjnsiti-atom-b7ee.vercel.app",
+            ):
+                if vercel_origin not in origins:
+                    origins.append(vercel_origin)
         return origins
 
     @property

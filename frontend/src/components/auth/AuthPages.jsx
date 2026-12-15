@@ -197,6 +197,7 @@ export function AuthPages({
         onAuthSuccess(res, res.redirect_to || '/dashboard');
       })
       .catch((err) => {
+        inflightGoogleCallbacks.delete(callbackKey);
         if (!active) return;
         setErrorMsg(err.message || 'Could not complete Google authentication.');
         setLoading(false);

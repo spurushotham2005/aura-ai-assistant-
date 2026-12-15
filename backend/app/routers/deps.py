@@ -326,14 +326,9 @@ async def get_current_user(
     resolved = await auth_repo.get_session_and_user(raw_token) if raw_token else None
 
     if resolved is None:
-        # Allow transparent refresh-token rotation for safe GET/HEAD fetches
-        if raw_refresh and request.method.upper() not in _UNSAFE_METHODS:
-            refreshed = await _try_refresh_context(request, response, settings, auth_repo)
-            if refreshed is not None:
-                session, user, _new_csrf = refreshed
-                request.state.session = session
-                request.state.current_user = user
-                return user
+        # Do NOT auto-rotate refresh tokens across concurrent resource GETs — parallel requests
+        # sharing the old refresh cookie would trip replay detection and revoke the session.
+        # GET /api/auth/session and single-flight POST /api/auth/refresh own token rotation.
         if not raw_token and not raw_refresh:
             raise UnauthorizedError("Authentication required. Please sign in to continue.")
         raise UnauthorizedError("Your session has expired or been revoked. Please sign in again.", code="SESSION_EXPIRED")
