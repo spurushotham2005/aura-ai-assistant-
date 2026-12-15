@@ -22,13 +22,21 @@ async function streamSseEndpoint(url, payload, { signal, onEvent }) {
 
   if (!response.ok || !response.body) {
     let message = `Streaming connection failed (${response.status})`;
+    let code = '';
+    let details = {};
     try {
       const errJson = await response.json();
-      message = errJson?.error?.message || message;
+      message = errJson?.error?.message || errJson?.detail || message;
+      code = errJson?.error?.code || '';
+      details = errJson?.error?.details || {};
     } catch {
       // ignore non-json error bodies
     }
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = response.status;
+    err.code = code;
+    err.details = details;
+    throw err;
   }
 
   const reader = response.body.getReader();
@@ -78,6 +86,10 @@ async function streamSseEndpoint(url, payload, { signal, onEvent }) {
 
 export function streamAuraChat(payload, options) {
   return streamSseEndpoint('/api/chat/stream', payload, options);
+}
+
+export function streamGuestChat(payload, options) {
+  return streamSseEndpoint('/api/guest/chat/stream', payload, options);
 }
 
 export function streamAuraResearch(payload, options) {

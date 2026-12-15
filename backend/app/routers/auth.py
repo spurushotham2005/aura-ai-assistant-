@@ -13,9 +13,11 @@ from app.core.exceptions import AuraError, ConflictError, ForbiddenError, Unauth
 from app.db.auth_repository import AuthRepository
 from app.routers.deps import (
     CSRF_COOKIE_NAME,
+    GUEST_COOKIE_NAME,
     REFRESH_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     clear_auth_cookies,
+    clear_guest_cookie,
     extract_client_meta,
     get_app_settings,
     get_auth_rate_limiter,
@@ -118,6 +120,10 @@ async def _issue_session_response(
         raw_refresh_token=raw_refresh,
         raw_csrf_token=raw_csrf,
     )
+    raw_guest = (request.cookies.get(GUEST_COOKIE_NAME) or "").strip()
+    if raw_guest:
+        await auth_repo.convert_guest_session_to_user(raw_guest, user["id"])
+        clear_guest_cookie(response, settings=settings)
     fresh_user = await auth_repo.get_user_by_id(user["id"])
     return {
         "authenticated": True,
@@ -130,6 +136,7 @@ async def _issue_session_response(
 @router.get("/providers-status", response_model=AuthProvidersStatusOut)
 async def get_auth_providers_status(
     settings: Settings = Depends(get_app_settings),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
     email_svc: EmailDeliveryService = Depends(get_email_service),
     google_svc: GoogleOAuthService = Depends(get_google_oauth_service),
 ) -> AuthProvidersStatusOut:
@@ -143,6 +150,7 @@ async def get_auth_providers_status(
         ]
     if not email_svc.is_configured:
         missing["email_delivery"] = ["SMTP_HOST / SMTP_USER / SMTP_PASSWORD (or RESEND_API_KEY)"]
+    guest_cfg = await auth_repo.get_guest_config()
 
     return AuthProvidersStatusOut(
         product_name=settings.app_name,
@@ -150,6 +158,8 @@ async def get_auth_providers_status(
         email_configured=email_svc.is_configured,
         email_provider=email_svc.provider_name,
         sms_configured=False,
+        guest_mode_enabled=guest_cfg["enabled"],
+        guest_request_limit=guest_cfg["request_limit"],
         missing_setup=missing,
     )
 

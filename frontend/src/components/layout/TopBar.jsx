@@ -25,6 +25,7 @@ export function TopBar({
   isLoadingHistory,
   onOpenSettings,
   currentUser,
+  isGuest = false,
   onNavigate,
   onRequestLogout,
 }) {
@@ -246,7 +247,7 @@ export function TopBar({
           compact
         />
 
-        {currentUser && (
+        {currentUser ? (
           <div className="topbar-profile-menu">
             <button
               ref={triggerRef}
@@ -270,7 +271,24 @@ export function TopBar({
               <ChevronDown size={13} />
             </button>
           </div>
-        )}
+        ) : isGuest ? (
+          <div className="topbar-guest-actions">
+            <button
+              type="button"
+              className="topbar-guest-btn topbar-guest-btn--ghost"
+              onClick={() => onNavigate?.('/login')}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              className="topbar-guest-btn topbar-guest-btn--primary"
+              onClick={() => onNavigate?.('/register')}
+            >
+              Create Account
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {dropdownPortal}

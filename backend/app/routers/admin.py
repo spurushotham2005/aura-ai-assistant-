@@ -22,6 +22,7 @@ from app.routers.deps import (
     require_super_admin,
 )
 from app.schemas.admin import (
+    AdminGuestSettingsUpdate,
     AdminSupportInspectRequest,
     AdminUserDeleteRequest,
     AdminUserRoleUpdate,
@@ -246,6 +247,40 @@ async def admin_safe_settings(
             "sms_otp": settings.is_sms_configured,
         },
     }
+
+
+@router.get("/guest")
+async def admin_guest_overview(
+    _admin: dict[str, Any] = Depends(get_current_admin),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+) -> dict[str, Any]:
+    """Return guest mode configuration and aggregated usage/conversion statistics."""
+    return await auth_repo.get_admin_guest_stats()
+
+
+@router.patch("/guest/settings")
+async def admin_update_guest_settings(
+    payload: AdminGuestSettingsUpdate,
+    request: Request,
+    current_admin: dict[str, Any] = Depends(get_current_admin),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+) -> dict[str, Any]:
+    """Enable/disable Guest Mode or adjust the default per-guest request allowance."""
+    updated = await auth_repo.update_guest_config(
+        enabled=payload.enabled,
+        request_limit=payload.request_limit,
+    )
+    ip_addr, _ua = extract_client_meta(request)
+    await auth_repo.log_admin_action(
+        actor_user_id=current_admin["id"],
+        actor_email=current_admin.get("email") or current_admin["id"],
+        action="GUEST_SETTINGS_UPDATED",
+        target_type="app_settings",
+        target_id="guest_mode",
+        details={"enabled": updated["enabled"], "request_limit": updated["request_limit"]},
+        ip_address=ip_addr,
+    )
+    return await auth_repo.get_admin_guest_stats()
 
 
 @router.post("/support/inspect-conversation/{conversation_id}")

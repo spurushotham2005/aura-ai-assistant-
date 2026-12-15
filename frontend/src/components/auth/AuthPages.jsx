@@ -104,6 +104,7 @@ export function AuthPages({
   providersStatus,
   reducedMotion = false,
   onAuthSuccess,
+  onEnterGuestMode,
 }) {
   const queryParams = new URLSearchParams(search || '');
   const initialEmail = queryParams.get('email') || '';
@@ -215,6 +216,21 @@ export function AuthPages({
       window.location.assign(res.authorize_url);
     } catch (err) {
       setErrorMsg(err.message || 'Google Sign-In is not configured on the backend.');
+      setLoading(false);
+    }
+  };
+
+  const guestEnabled = providersStatus?.guest_mode_enabled !== false;
+  const guestLimit = Number(providersStatus?.guest_request_limit || 5);
+
+  const handleGuestClick = async () => {
+    if (!onEnterGuestMode || !guestEnabled) return;
+    setErrorMsg('');
+    setLoading(true);
+    try {
+      await onEnterGuestMode();
+    } catch (err) {
+      setErrorMsg(err?.message || 'Guest mode is currently unavailable.');
       setLoading(false);
     }
   };
@@ -718,6 +734,22 @@ export function AuthPages({
             <span>Continue with Google</span>
           </button>
 
+          {guestEnabled && onEnterGuestMode && (
+            <>
+              <button
+                type="button"
+                className="auth-btn auth-btn--guest"
+                disabled={loading}
+                onClick={handleGuestClick}
+              >
+                <span>Continue as Guest</span>
+              </button>
+              <p className="auth-guest-hint">
+                Try {guestLimit} free AI requests without creating an account.
+              </p>
+            </>
+          )}
+
           <div className="auth-footer-links">
             <span>Already have an account?</span>
             <button type="button" className="auth-link-btn" onClick={() => navigate('/login')}>
@@ -935,6 +967,22 @@ export function AuthPages({
           <GoogleGlyph />
           <span>Continue with Google</span>
         </button>
+
+        {guestEnabled && onEnterGuestMode && (
+          <>
+            <button
+              type="button"
+              className="auth-btn auth-btn--guest"
+              disabled={loading}
+              onClick={handleGuestClick}
+            >
+              <span>Continue as Guest</span>
+            </button>
+            <p className="auth-guest-hint">
+              Try {guestLimit} free AI requests without creating an account.
+            </p>
+          </>
+        )}
 
         <div className="auth-footer-links">
           <span>New to AURA AI?</span>

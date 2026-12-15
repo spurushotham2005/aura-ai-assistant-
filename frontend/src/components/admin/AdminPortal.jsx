@@ -115,6 +115,10 @@ export function AdminPortal({
   const [auditLogs, setAuditLogs] = useState([]);
   const [auditSearch, setAuditSearch] = useState('');
   const [adminSettings, setAdminSettings] = useState(null);
+  const [guestStats, setGuestStats] = useState(null);
+  const [guestEnabledDraft, setGuestEnabledDraft] = useState(true);
+  const [guestLimitDraft, setGuestLimitDraft] = useState(5);
+  const [guestSaving, setGuestSaving] = useState(false);
 
   // Audited support conversation inspection
   const [supportConvId, setSupportConvId] = useState('');
@@ -148,8 +152,14 @@ export function AdminPortal({
         const res = await api.admin.listAuditLogs(auditSearch);
         setAuditLogs(res);
       } else if (route === '/admin/settings') {
-        const res = await api.admin.getSettings();
+        const [res, gStats] = await Promise.all([
+          api.admin.getSettings(),
+          api.admin.getGuestOverview(),
+        ]);
         setAdminSettings(res);
+        setGuestStats(gStats);
+        setGuestEnabledDraft(Boolean(gStats?.enabled));
+        setGuestLimitDraft(Number(gStats?.request_limit || 5));
       }
     } catch (err) {
       onNotify?.(err.message || 'Failed to load admin telemetry', 'error');
@@ -201,6 +211,28 @@ export function AdminPortal({
       </div>
     );
   }
+
+  const handleSaveGuestSettings = async (e) => {
+    e.preventDefault();
+    const numericLimit = Math.max(1, Math.min(100, Number(guestLimitDraft) || 5));
+    setGuestSaving(true);
+    try {
+      const updated = await api.admin.updateGuestSettings({
+        enabled: guestEnabledDraft,
+        request_limit: numericLimit,
+      });
+      setGuestStats(updated);
+      setGuestEnabledDraft(Boolean(updated.enabled));
+      setGuestLimitDraft(Number(updated.request_limit || 5));
+      onNotify?.(
+        `Guest Mode ${updated.enabled ? 'enabled' : 'disabled'} (limit: ${updated.request_limit} requests)`
+      );
+    } catch (err) {
+      onNotify?.(err.message || 'Could not update guest mode settings', 'error');
+    } finally {
+      setGuestSaving(false);
+    }
+  };
 
   const handleOpenUserDetail = async (userId) => {
     try {
@@ -571,7 +603,84 @@ export function AdminPortal({
                                     <UserCheck size={13} />
                                   )}
                                 </button>
-                                {currentUser.role === 'SUPER_ADMIN' && (
+                                {guestStats && (
+                <div className="adm-panel">
+                  <div className="adm-panel-head">
+                    <h3>Guest Mode Controls &amp; Usage</h3>
+                    <span className={`adm-pill ${guestStats.enabled ? 'adm-pill--ok' : 'adm-pill--warn'}`}>
+                      {guestStats.enabled ? 'Enabled' : 'Disabled'}
+                    </span>
+                  </div>
+                  <p className="adm-subtext">
+                    Configure anonymous visitor access and monitor guest session consumption and
+                    account conversions across all chat providers.
+                  </p>
+                  <form onSubmit={handleSaveGuestSettings} className="adm-guest-form">
+                    <label className="adm-guest-toggle">
+                      <input
+                        type="checkbox"
+                        checked={guestEnabledDraft}
+                        onChange={(e) => setGuestEnabledDraft(e.target.checked)}
+                      />
+                      <span>Allow visitors to try AURA AI as guests</span>
+                    </label>
+                    <div className="adm-guest-limit-row">
+                      <label htmlFor="adm-guest-limit-input">Requests per guest</label>
+                      <input
+                        id="adm-guest-limit-input"
+                        type="number"
+                        className="adm-input"
+                        min={1}
+                        max={100}
+                        value={guestLimitDraft}
+                        onChange={(e) => setGuestLimitDraft(e.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="adm-refresh-btn"
+                        disabled={guestSaving}
+                      >
+                        <span>{guestSaving ? 'Saving...' : 'Save Guest Settings'}</span>
+                      </button>
+                    </div>
+                  </form>
+                  <div className="adm-mini-grid" style={{ marginTop: 14 }}>
+                    <div>
+                      <span>Total Guest Sessions</span>
+                      <strong>{guestStats.total_sessions}</strong>
+                    </div>
+                    <div>
+                      <span>Active / Exhausted</span>
+                      <strong>
+                        {guestStats.active_sessions} / {guestStats.exhausted_sessions}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Converted to Accounts</span>
+                      <strong>
+                        {guestStats.converted_sessions} ({guestStats.conversion_rate}%)
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Guest AI Consumption</span>
+                      <strong>
+                        {guestStats.total_requests} req · {guestStats.total_tokens} tok
+                      </strong>
+                    </div>
+                  </div>
+                  {Array.isArray(guestStats.by_provider) && guestStats.by_provider.length > 0 && (
+                    <div className="adm-models-pills" style={{ marginTop: 12 }}>
+                      {guestStats.by_provider.map((row) => (
+                        <span key={`${row.provider}-${row.model}`} className="adm-pill">
+                          {row.provider}/{row.model}: {row.requests} req · {row.total_tokens} tok
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {currentUser.role === 'SUPER_ADMIN' && (
                                   <button
                                     type="button"
                                     className="adm-mini-btn adm-mini-btn--danger"
@@ -911,6 +1020,83 @@ export function AdminPortal({
                   ))}
                 </div>
               </div>
+
+              {guestStats && (
+                <div className="adm-panel">
+                  <div className="adm-panel-head">
+                    <h3>Guest Mode Controls &amp; Usage</h3>
+                    <span className={`adm-pill ${guestStats.enabled ? 'adm-pill--ok' : 'adm-pill--warn'}`}>
+                      {guestStats.enabled ? 'Enabled' : 'Disabled'}
+                    </span>
+                  </div>
+                  <p className="adm-subtext">
+                    Configure anonymous visitor access and monitor guest session consumption and
+                    account conversions across all chat providers.
+                  </p>
+                  <form onSubmit={handleSaveGuestSettings} className="adm-guest-form">
+                    <label className="adm-guest-toggle">
+                      <input
+                        type="checkbox"
+                        checked={guestEnabledDraft}
+                        onChange={(e) => setGuestEnabledDraft(e.target.checked)}
+                      />
+                      <span>Allow visitors to try AURA AI as guests</span>
+                    </label>
+                    <div className="adm-guest-limit-row">
+                      <label htmlFor="adm-guest-limit-input">Requests per guest</label>
+                      <input
+                        id="adm-guest-limit-input"
+                        type="number"
+                        className="adm-input"
+                        min={1}
+                        max={100}
+                        value={guestLimitDraft}
+                        onChange={(e) => setGuestLimitDraft(e.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="adm-refresh-btn"
+                        disabled={guestSaving}
+                      >
+                        <span>{guestSaving ? 'Saving...' : 'Save Guest Settings'}</span>
+                      </button>
+                    </div>
+                  </form>
+                  <div className="adm-mini-grid" style={{ marginTop: 14 }}>
+                    <div>
+                      <span>Total Guest Sessions</span>
+                      <strong>{guestStats.total_sessions}</strong>
+                    </div>
+                    <div>
+                      <span>Active / Exhausted</span>
+                      <strong>
+                        {guestStats.active_sessions} / {guestStats.exhausted_sessions}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Converted to Accounts</span>
+                      <strong>
+                        {guestStats.converted_sessions} ({guestStats.conversion_rate}%)
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Guest AI Consumption</span>
+                      <strong>
+                        {guestStats.total_requests} req · {guestStats.total_tokens} tok
+                      </strong>
+                    </div>
+                  </div>
+                  {Array.isArray(guestStats.by_provider) && guestStats.by_provider.length > 0 && (
+                    <div className="adm-models-pills" style={{ marginTop: 12 }}>
+                      {guestStats.by_provider.map((row) => (
+                        <span key={`${row.provider}-${row.model}`} className="adm-pill">
+                          {row.provider}/{row.model}: {row.requests} req · {row.total_tokens} tok
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {currentUser.role === 'SUPER_ADMIN' && (
                 <div className="adm-panel">

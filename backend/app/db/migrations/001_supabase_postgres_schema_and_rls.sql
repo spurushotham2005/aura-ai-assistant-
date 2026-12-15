@@ -335,6 +335,35 @@ CREATE TABLE IF NOT EXISTS public.generated_images (
 CREATE INDEX IF NOT EXISTS idx_generated_images_user_created
     ON public.generated_images(user_id, created_at);
 
+CREATE TABLE IF NOT EXISTS public.app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.guest_sessions (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT UNIQUE NOT NULL,
+    requests_used INTEGER NOT NULL DEFAULT 0,
+    request_limit INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'exhausted', 'converted', 'revoked')),
+    ip_hash TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    last_provider TEXT,
+    last_model TEXT,
+    converted_user_id TEXT REFERENCES public.users(id) ON DELETE SET NULL,
+    converted_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_active_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_guest_sessions_status_created
+    ON public.guest_sessions(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_guest_sessions_ip_created
+    ON public.guest_sessions(ip_hash, created_at);
+
 -- ============================================================================
 -- Row Level Security (RLS) Helpers & Private Isolation Policies
 -- ============================================================================
@@ -381,6 +410,8 @@ ALTER TABLE public.user_preferences ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.research_reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ai_usage_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.generated_images ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.guest_sessions ENABLE ROW LEVEL SECURITY;
 
 -- Private workspace isolation policies (strict per-user ownership)
 DROP POLICY IF EXISTS aura_conversations_owner ON public.conversations;
@@ -517,5 +548,15 @@ CREATE POLICY aura_admin_audit_admin_only ON public.admin_audit_logs
 
 DROP POLICY IF EXISTS aura_system_events_admin_only ON public.system_events;
 CREATE POLICY aura_system_events_admin_only ON public.system_events
+    FOR SELECT
+    USING (public.aura_is_admin());
+
+DROP POLICY IF EXISTS aura_app_settings_admin_only ON public.app_settings;
+CREATE POLICY aura_app_settings_admin_only ON public.app_settings
+    FOR SELECT
+    USING (public.aura_is_admin());
+
+DROP POLICY IF EXISTS aura_guest_sessions_admin_only ON public.guest_sessions;
+CREATE POLICY aura_guest_sessions_admin_only ON public.guest_sessions
     FOR SELECT
     USING (public.aura_is_admin());

@@ -29,6 +29,8 @@ class AuthProvidersStatusOut(BaseModel):
     email_configured: bool
     email_provider: str
     sms_configured: bool
+    guest_mode_enabled: bool = True
+    guest_request_limit: int = 5
     missing_setup: dict[str, list[str]]
 
 

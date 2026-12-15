@@ -43,6 +43,7 @@ export function Sidebar({
   sidebarWidth = SIDEBAR_DEFAULT_WIDTH,
   onChangeSidebarWidth,
   currentUser = null,
+  isGuest = false,
   onOpenSettings,
   activeView,
   onChangeView,
@@ -808,14 +809,16 @@ export function Sidebar({
               )}
             </span>
             <span className="sidebar-user-meta">
-              <strong>{currentUser?.full_name || 'AURA User'}</strong>
+              <strong>{isGuest ? 'Guest Visitor' : currentUser?.full_name || 'AURA User'}</strong>
               <span>
                 <span
                   className={`status-dot ${
                     isOnline ? 'status-dot--blue' : 'status-dot--warn'
                   }`}
                 />
-                {responseMode === 'mock'
+                {isGuest
+                  ? 'Guest Mode · Sign in to save'
+                  : responseMode === 'mock'
                   ? 'Preview Mode'
                   : isOnline
                   ? 'Online'

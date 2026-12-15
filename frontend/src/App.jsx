@@ -2,9 +2,10 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { api, setInMemoryCsrfToken, setUnauthorizedHandler } from './services/api';
-import { streamAuraChat, streamAuraResearch } from './services/sse';
+import { streamAuraChat, streamAuraResearch, streamGuestChat } from './services/sse';
 import { useAppRouter } from './services/router';
 import { AuthPages } from './components/auth/AuthPages';
+import { GuestLimitModal, GuestUsageBar } from './components/auth/GuestMode';
 import {
   INITIAL_CONVERSATIONS,
   INITIAL_DOCUMENTS,
@@ -166,7 +167,21 @@ export default function App() {
     user: null,
     isAdminSession: false,
   });
+  const [guestSession, setGuestSession] = useState({
+    active: false,
+    requestsUsed: 0,
+    requestLimit: 5,
+    remaining: 5,
+    exhausted: false,
+  });
+  const [guestModal, setGuestModal] = useState({
+    open: false,
+    mode: 'limit',
+    feature: null,
+    message: '',
+  });
   const [providersStatus, setProvidersStatus] = useState(null);
+  const isGuest = !authSession.authenticated && guestSession.active;
 
   const [responseMode] = useState('backend');
   const [reducedMotion, setReducedMotion] = useState(Boolean(savedPrefs.reducedMotion));
@@ -594,11 +609,89 @@ export default function App() {
     voiceRef.current?.stopVoiceMode?.();
   }, [closePopoutWindow]);
 
+  const loadPublicGuestMetadata = useCallback(async () => {
+    try {
+      const [h, a, provCatalog] = await Promise.all([
+        api.getHealth().catch(() => null),
+        api.getAgents().catch(() => MOCK_AGENTS),
+        api.getProviders(false).catch(() => null),
+      ]);
+      if (Array.isArray(a) && a.length > 0) setAgents(a);
+      if (provCatalog?.primary_model?.id) {
+        setPrimaryModelInfo(provCatalog.primary_model);
+      }
+      if (Array.isArray(provCatalog?.speed_modes)) {
+        setSpeedModes(provCatalog.speed_modes);
+      }
+      if (h) {
+        setBackendStatus({
+          connected: true,
+          groqConfigured: Boolean(h?.groq_configured),
+          sarvamConfigured: Boolean(h?.sarvam_configured),
+          pollinationsConfigured: Boolean(h?.pollinations_configured),
+          jinaConfigured: Boolean(h?.jina_configured || h?.tavily_configured),
+          defaultModel: h?.default_model || 'openai/gpt-oss-120b',
+          defaultSarvamModel: h?.default_sarvam_model || 'sarvam-105b',
+        });
+      }
+    } catch {
+      // leave defaults silently for guest visitor
+    }
+  }, []);
+
+  const syncGuestUsage = useCallback((info) => {
+    if (!info) return;
+    const limit = Math.max(1, Number(info.request_limit ?? info.requestLimit ?? 5));
+    const used = Math.max(0, Number(info.requests_used ?? info.requestsUsed ?? 0));
+    const remaining = Math.max(0, Number(info.remaining ?? limit - used));
+    const exhausted = Boolean(info.exhausted || remaining === 0);
+    setGuestSession({
+      active: true,
+      requestsUsed: used,
+      requestLimit: limit,
+      remaining,
+      exhausted,
+    });
+  }, []);
+
+  const openGuestFeaturePrompt = useCallback((feature, message = '') => {
+    setGuestModal({
+      open: true,
+      mode: 'feature',
+      feature,
+      message,
+    });
+  }, []);
+
+  const handleEnterGuestMode = useCallback(async () => {
+    const res = await api.guest.start();
+    if (!res?.active || !res?.guest) {
+      throw new Error('Could not start guest session.');
+    }
+    syncGuestUsage(res.guest);
+    setActiveConvId(null);
+    setMessages([]);
+    setAttachedDocs([]);
+    setActiveView('home');
+    setErrorBanner('');
+    setGuestModal({ open: false, mode: 'limit', feature: null, message: '' });
+    loadPublicGuestMetadata();
+    navigate('/dashboard', { replace: true });
+  }, [loadPublicGuestMetadata, navigate, syncGuestUsage]);
+
   const handleAuthSuccess = useCallback(
     (payload, targetPath = '/dashboard') => {
       if (payload?.csrf_token) {
         setInMemoryCsrfToken(payload.csrf_token);
       }
+      setGuestSession({
+        active: false,
+        requestsUsed: 0,
+        requestLimit: Number(providersStatus?.guest_request_limit || 5),
+        remaining: Number(providersStatus?.guest_request_limit || 5),
+        exhausted: false,
+      });
+      setGuestModal({ open: false, mode: 'limit', feature: null, message: '' });
       setAuthSession({
         loading: false,
         authenticated: true,
@@ -607,7 +700,7 @@ export default function App() {
       });
       navigate(targetPath || '/dashboard', { replace: true });
     },
-    [navigate]
+    [navigate, providersStatus?.guest_request_limit]
   );
 
   const openSettingsModal = useCallback((tab = 'account') => {
@@ -670,36 +763,59 @@ export default function App() {
     Promise.all([
       api.auth.getProvidersStatus().catch(() => null),
       api.auth.getSession().catch(() => ({ authenticated: false, user: null, is_admin_session: false })),
-    ]).then(([provStat, sess]) => {
+      api.guest.getSession().catch(() => null),
+    ]).then(([provStat, sess, gSess]) => {
       if (cancelled) return;
       if (provStat) setProvidersStatus(provStat);
       if (sess?.csrf_token) setInMemoryCsrfToken(sess.csrf_token);
+      const isAuthenticated = Boolean(sess?.authenticated && sess?.user);
       setAuthSession({
         loading: false,
-        authenticated: Boolean(sess?.authenticated && sess?.user),
+        authenticated: isAuthenticated,
         user: sess?.user || null,
         isAdminSession: Boolean(sess?.is_admin_session),
       });
+      if (!isAuthenticated && gSess?.active) {
+        syncGuestUsage(gSess);
+      }
     });
 
     return () => {
       cancelled = true;
       setUnauthorizedHandler(null);
     };
-  }, [clearWorkspaceState]);
+  }, [clearWorkspaceState, syncGuestUsage]);
 
   // Synchronize SPA URL paths cleanly with workspace views & route guards
   useEffect(() => {
     if (authSession.loading) return;
     if (pathname === '/') {
-      navigate(authSession.authenticated ? '/dashboard' : '/login', { replace: true });
+      navigate(authSession.authenticated || guestSession.active ? '/dashboard' : '/login', {
+        replace: true,
+      });
       return;
     }
     if (pathname === '/admin') {
-      navigate(authSession.authenticated ? '/admin/dashboard' : '/login', { replace: true });
+      if (authSession.authenticated) {
+        navigate('/admin/dashboard', { replace: true });
+      } else if (guestSession.active) {
+        navigate('/dashboard', { replace: true });
+        openGuestFeaturePrompt('admin');
+      } else {
+        navigate('/login', { replace: true });
+      }
       return;
     }
-    if (!authSession.authenticated && !PUBLIC_AUTH_ROUTES.has(pathname)) {
+    if (ADMIN_ROUTES.has(pathname) && !authSession.authenticated) {
+      if (guestSession.active) {
+        navigate('/dashboard', { replace: true });
+        openGuestFeaturePrompt('admin');
+      } else {
+        navigate('/login', { replace: true });
+      }
+      return;
+    }
+    if (!authSession.authenticated && !guestSession.active && !PUBLIC_AUTH_ROUTES.has(pathname)) {
       navigate('/login', { replace: true });
       return;
     }
@@ -716,9 +832,28 @@ export default function App() {
     }
     if (pathname === '/profile' || pathname === '/settings') {
       navigate('/dashboard', { replace: true });
-      openSettingsModal('account');
+      if (authSession.authenticated) {
+        openSettingsModal('account');
+      } else if (guestSession.active) {
+        openGuestFeaturePrompt('settings');
+      }
     }
-  }, [authSession.authenticated, authSession.loading, navigate, openSettingsModal, pathname]);
+  }, [
+    authSession.authenticated,
+    authSession.loading,
+    guestSession.active,
+    navigate,
+    openGuestFeaturePrompt,
+    openSettingsModal,
+    pathname,
+  ]);
+
+  // Load public catalog metadata when entering dashboard as a guest (never hits private DB APIs)
+  useEffect(() => {
+    if (authSession.loading || authSession.authenticated || !guestSession.active) return;
+    setActiveView((prev) => (prev === 'home' || prev === 'chat' ? prev : 'home'));
+    loadPublicGuestMetadata();
+  }, [authSession.authenticated, authSession.loading, guestSession.active, loadPublicGuestMetadata]);
 
   // Auto-select mock/backend data ONLY when authenticated
   useEffect(() => {
@@ -1214,6 +1349,190 @@ export default function App() {
     setActiveView('chat');
     const agentToUse = overrideAgent ?? selectedAgent;
     if (overrideAgent) setSelectedAgent(overrideAgent);
+
+    if (isGuest) {
+      if (guestSession.exhausted || guestSession.remaining <= 0) {
+        setGuestModal({ open: true, mode: 'limit', feature: null, message: '' });
+        return;
+      }
+      if (docsForTurn.length > 0) {
+        openGuestFeaturePrompt('documents');
+        return;
+      }
+      if (overrideText === null) setInput('');
+      setErrorBanner('');
+
+      const guestUserMsg = {
+        id: `guest-user-${Date.now()}`,
+        role: 'user',
+        content: text,
+        metadata: {},
+        created_at: new Date().toISOString(),
+      };
+      const tempGuestAssistantId = `guest-assistant-${Date.now()}`;
+      const guestPlaceholder = {
+        id: tempGuestAssistantId,
+        role: 'assistant',
+        content: '',
+        agent_id: 'conversational',
+        statusText: 'AURA is thinking...',
+        metadata: {},
+        created_at: new Date().toISOString(),
+      };
+      const historyPayload = messages
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.error && (m.content || '').trim())
+        .slice(-6)
+        .map((m) => ({
+          role: m.role,
+          content: String(m.content).slice(0, 1200),
+        }));
+
+      setMessages((prev) => [...prev, guestUserMsg, guestPlaceholder]);
+      const controller = new AbortController();
+      abortRef.current = controller;
+      isStreamingRefState.current = true;
+      setIsStreaming(true);
+
+      let pendingGuestDelta = '';
+      let guestRafId = null;
+      const flushGuestTokens = () => {
+        guestRafId = null;
+        if (!pendingGuestDelta) return;
+        const chunk = pendingGuestDelta;
+        pendingGuestDelta = '';
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempGuestAssistantId ? { ...m, content: (m.content || '') + chunk } : m
+          )
+        );
+      };
+
+      try {
+        await streamGuestChat(
+          {
+            message: text,
+            history: historyPayload,
+            provider: 'auto',
+            model: selectedSpeedMode || 'aura-auto',
+            speed_mode: selectedSpeedMode || 'aura-auto',
+          },
+          {
+            signal: controller.signal,
+            onEvent: (eventName, data) => {
+              if (eventName === 'routing') {
+                if (data.guest_usage) syncGuestUsage(data.guest_usage);
+                if (data.model) {
+                  setRoutedModelMeta({
+                    provider: data.provider,
+                    model: data.model,
+                    mode: data.model_mode,
+                    speed_mode: data.speed_mode || selectedSpeedMode,
+                    reason: data.strategy_reason,
+                  });
+                }
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === tempGuestAssistantId
+                      ? { ...m, model: data.model, statusText: 'AURA is thinking...' }
+                      : m
+                  )
+                );
+              } else if (eventName === 'status') {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === tempGuestAssistantId
+                      ? { ...m, statusText: data.message || 'Generating response...' }
+                      : m
+                  )
+                );
+              } else if (eventName === 'token') {
+                const delta = data.delta || '';
+                if (delta) {
+                  pendingGuestDelta += delta;
+                  if (guestRafId === null && typeof window !== 'undefined' && window.requestAnimationFrame) {
+                    guestRafId = window.requestAnimationFrame(flushGuestTokens);
+                  } else if (guestRafId === null) {
+                    flushGuestTokens();
+                  }
+                }
+              } else if (eventName === 'done') {
+                if (guestRafId !== null && typeof window !== 'undefined' && window.cancelAnimationFrame) {
+                  window.cancelAnimationFrame(guestRafId);
+                  guestRafId = null;
+                }
+                pendingGuestDelta = '';
+                if (data.guest_usage) {
+                  syncGuestUsage(data.guest_usage);
+                  if (data.guest_usage.exhausted) {
+                    setTimeout(() => {
+                      setGuestModal({ open: true, mode: 'limit', feature: null, message: '' });
+                    }, 350);
+                  }
+                }
+                if (data.routing?.model) {
+                  setRoutedModelMeta({
+                    ...data.routing,
+                    speed_mode: data.routing.speed_mode || selectedSpeedMode,
+                  });
+                }
+                const savedMsg = data.message;
+                if (savedMsg) {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === tempGuestAssistantId ? savedMsg : m))
+                  );
+                }
+              } else if (eventName === 'error') {
+                if (data.guest_usage) syncGuestUsage(data.guest_usage);
+                const msg = data.message || 'Guest response failed.';
+                setErrorBanner(msg);
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === tempGuestAssistantId ? { ...m, error: msg } : m))
+                );
+              }
+            },
+          }
+        );
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          setMessages((prev) =>
+            prev.filter((m) => !(m.id === tempGuestAssistantId && !(m.content || '').trim()))
+          );
+        } else if (err.code === 'GUEST_LIMIT_REACHED' || err.status === 429) {
+          syncGuestUsage({
+            requests_used: err.details?.requests_used ?? guestSession.requestLimit,
+            request_limit: err.details?.request_limit ?? guestSession.requestLimit,
+            remaining: 0,
+            exhausted: true,
+          });
+          setMessages((prev) =>
+            prev.filter((m) => m.id !== tempGuestAssistantId && m.id !== guestUserMsg.id)
+          );
+          setGuestModal({ open: true, mode: 'limit', feature: null, message: '' });
+        } else if (err.code === 'GUEST_FEATURE_RESTRICTED') {
+          setMessages((prev) =>
+            prev.filter((m) => m.id !== tempGuestAssistantId && m.id !== guestUserMsg.id)
+          );
+          openGuestFeaturePrompt(err.details?.feature || 'image_generation', err.message);
+        } else if (err.code === 'GUEST_MODE_DISABLED') {
+          setMessages((prev) => prev.filter((m) => m.id !== tempGuestAssistantId));
+          setErrorBanner(err.message || 'Guest mode has been disabled.');
+        } else {
+          const msg = err.message || 'Unable to stream guest response.';
+          setErrorBanner(msg);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === tempGuestAssistantId ? { ...m, error: msg } : m))
+          );
+        }
+      } finally {
+        if (guestRafId !== null && typeof window !== 'undefined' && window.cancelAnimationFrame) {
+          window.cancelAnimationFrame(guestRafId);
+        }
+        isStreamingRefState.current = false;
+        setIsStreaming(false);
+        abortRef.current = null;
+      }
+      return;
+    }
     if (overrideText === null) {
       setInput('');
       setAttachedDocs([]);
@@ -1947,7 +2266,7 @@ export default function App() {
         />
       </Suspense>
     );
-  } else if (PUBLIC_AUTH_ROUTES.has(pathname) || !authSession.authenticated) {
+  } else if (PUBLIC_AUTH_ROUTES.has(pathname) || (!authSession.authenticated && !guestSession.active)) {
     const effectiveAuthRoute = PUBLIC_AUTH_ROUTES.has(pathname) ? pathname : '/login';
     pageContent = (
       <AuthPages
@@ -1957,6 +2276,7 @@ export default function App() {
         providersStatus={providersStatus}
         reducedMotion={reducedMotion}
         onAuthSuccess={handleAuthSuccess}
+        onEnterGuestMode={handleEnterGuestMode}
       />
     );
   } else {
@@ -1972,9 +2292,20 @@ export default function App() {
               sidebarWidth={sidebarWidth}
               onChangeSidebarWidth={setSidebarWidth}
               currentUser={authSession.user}
-              onOpenSettings={(tab = 'account') => openSettingsModal(tab)}
+              isGuest={isGuest}
+              onOpenSettings={(tab = 'account') => {
+                if (isGuest) {
+                  openGuestFeaturePrompt('settings');
+                  return;
+                }
+                openSettingsModal(tab);
+              }}
               activeView={activeView}
               onChangeView={(nextView) => {
+                if (isGuest && nextView !== 'home' && nextView !== 'chat') {
+                  openGuestFeaturePrompt(nextView === 'library' ? 'documents' : nextView);
+                  return;
+                }
                 setActiveView(nextView);
                 if (pathname !== '/dashboard') {
                   navigate('/dashboard');
@@ -1984,11 +2315,35 @@ export default function App() {
               activeId={activeConvId}
               search={search}
               onSearchChange={setSearch}
-              onSelect={handleSelectConversation}
+              onSelect={(id) => {
+                if (isGuest) {
+                  openGuestFeaturePrompt('history');
+                  return;
+                }
+                handleSelectConversation(id);
+              }}
               onNewChat={handleNewChat}
-              onTogglePin={handleTogglePin}
-              onRename={handleRenameConversation}
-              onDelete={requestDeleteConversation}
+              onTogglePin={(conv) => {
+                if (isGuest) {
+                  openGuestFeaturePrompt('history');
+                  return;
+                }
+                handleTogglePin(conv);
+              }}
+              onRename={(id, title) => {
+                if (isGuest) {
+                  openGuestFeaturePrompt('history');
+                  return;
+                }
+                handleRenameConversation(id, title);
+              }}
+              onDelete={(conv) => {
+                if (isGuest) {
+                  openGuestFeaturePrompt('history');
+                  return;
+                }
+                requestDeleteConversation(conv);
+              }}
               agents={agents}
               selectedAgent={selectedAgent}
               onSelectAgent={(agentId) => {
@@ -2001,9 +2356,27 @@ export default function App() {
               memoryEnabled={preferences.memory_enabled ?? true}
               openTasksCount={openTasksCount}
               researchReports={researchReports}
-              onSelectResearchReport={handleSelectResearchReport}
-              onStartDeepResearch={handleStartDeepResearch}
-              onOpenVoiceMode={() => handleOpenVoiceMode()}
+              onSelectResearchReport={(rep) => {
+                if (isGuest) {
+                  openGuestFeaturePrompt('research');
+                  return;
+                }
+                handleSelectResearchReport(rep);
+              }}
+              onStartDeepResearch={() => {
+                if (isGuest) {
+                  openGuestFeaturePrompt('research');
+                  return;
+                }
+                handleStartDeepResearch();
+              }}
+              onOpenVoiceMode={() => {
+                if (isGuest) {
+                  openGuestFeaturePrompt('voice');
+                  return;
+                }
+                handleOpenVoiceMode();
+              }}
               selectedModel={selectedSpeedMode}
               routedModelMeta={routedModelMeta}
               responseMode={responseMode}
@@ -2028,8 +2401,15 @@ export default function App() {
                 selectedAgent={selectedAgent}
                 isStreaming={isStreaming}
                 isLoadingHistory={isLoadingHistory}
-                onOpenSettings={(tab = 'account') => openSettingsModal(tab)}
+                onOpenSettings={(tab = 'account') => {
+                  if (isGuest) {
+                    openGuestFeaturePrompt('settings');
+                    return;
+                  }
+                  openSettingsModal(tab);
+                }}
                 currentUser={authSession.user}
+                isGuest={isGuest}
                 onNavigate={navigate}
                 onRequestLogout={requestLogout}
               />
@@ -2164,7 +2544,13 @@ export default function App() {
                         setInput(promptText);
                         focusComposerInput();
                       }}
-                      onStartVoiceMode={() => handleOpenVoiceMode()}
+                      onStartVoiceMode={() => {
+                        if (isGuest) {
+                          openGuestFeaturePrompt('voice');
+                          return;
+                        }
+                        handleOpenVoiceMode();
+                      }}
                     />
                   ) : isLoadingHistory ? (
                     <div className="welcome-wrap">
@@ -2186,7 +2572,13 @@ export default function App() {
                         setInput(promptText);
                         focusComposerInput();
                       }}
-                      onStartVoiceMode={() => handleOpenVoiceMode()}
+                      onStartVoiceMode={() => {
+                        if (isGuest) {
+                          openGuestFeaturePrompt('voice');
+                          return;
+                        }
+                        handleOpenVoiceMode();
+                      }}
                     />
                   ) : (
                     <MessageList
@@ -2200,9 +2592,21 @@ export default function App() {
                       onStopSpeaking={voice.stopSpeaking}
                       onStopGenerating={() => abortRef.current?.abort()}
                       onRegenerateImage={(imgPrompt) => {
+                        if (isGuest) {
+                          openGuestFeaturePrompt('image_generation');
+                          return;
+                        }
                         const clean = String(imgPrompt || '').trim();
                         if (clean) sendMessage(`Generate an image of ${clean}`);
                       }}
+                    />
+                  )}
+
+                  {isGuest && showComposerDock && (
+                    <GuestUsageBar
+                      guestSession={guestSession}
+                      onSignIn={() => navigate('/login')}
+                      onCreateAccount={() => navigate('/register')}
                     />
                   )}
 
@@ -2215,6 +2619,10 @@ export default function App() {
                       isStreaming={isStreaming}
                       attachedDocs={attachedDocs}
                       onAttachFile={(file) => {
+                        if (isGuest) {
+                          openGuestFeaturePrompt('documents');
+                          return;
+                        }
                         handleUploadFile(file).catch(() => {});
                       }}
                       onReplaceAttachedDoc={handleReplaceAttachedDoc}
@@ -2223,7 +2631,13 @@ export default function App() {
                       }
                       isUploading={isUploading}
                       uploadingFilename={uploadingFilename}
-                      onOpenVoiceMode={() => handleOpenVoiceMode()}
+                      onOpenVoiceMode={() => {
+                        if (isGuest) {
+                          openGuestFeaturePrompt('voice');
+                          return;
+                        }
+                        handleOpenVoiceMode();
+                      }}
                       recognitionSupported={voice.recognitionSupported}
                       composerInputRef={composerInputRef}
                       highlightPulse={composerHighlight}
@@ -2321,6 +2735,20 @@ export default function App() {
         confirmLabel={confirmState?.confirmLabel || 'Confirm'}
         onConfirm={confirmState?.onConfirm || (() => setConfirmState(null))}
         onCancel={() => setConfirmState(null)}
+      />
+      <GuestLimitModal
+        modalState={guestModal}
+        onSignIn={() => {
+          setGuestModal({ open: false, mode: 'limit', feature: null, message: '' });
+          navigate('/login');
+        }}
+        onCreateAccount={() => {
+          setGuestModal({ open: false, mode: 'limit', feature: null, message: '' });
+          navigate('/register');
+        }}
+        onClose={() =>
+          setGuestModal((prev) => ({ ...prev, open: false }))
+        }
       />
     </>
   );

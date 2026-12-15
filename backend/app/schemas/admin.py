@@ -31,3 +31,10 @@ class AdminSupportInspectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ticket_reason: str = Field(..., min_length=10, max_length=400)
+
+
+class AdminGuestSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    request_limit: int = Field(..., ge=1, le=100)

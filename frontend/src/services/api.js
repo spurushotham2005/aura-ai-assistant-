@@ -193,11 +193,20 @@ export const api = {
       return request(`/api/admin/audit-logs${qs}`);
     },
     getSettings: () => request('/api/admin/settings'),
+    getGuestOverview: () => request('/api/admin/guest'),
+    updateGuestSettings: (data) =>
+      request('/api/admin/guest/settings', { method: 'PATCH', body: JSON.stringify(data) }),
     inspectConversation: (conversationId, ticketReason) =>
       request(`/api/admin/support/inspect-conversation/${conversationId}`, {
         method: 'POST',
         body: JSON.stringify({ ticket_reason: ticketReason }),
       }),
+  },
+
+  guest: {
+    getStatus: () => request('/api/guest/status'),
+    start: () => request('/api/guest/start', { method: 'POST' }),
+    getSession: () => request('/api/guest/session'),
   },
 
   getHealth: () => request('/api/health'),

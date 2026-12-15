@@ -345,6 +345,35 @@ CREATE TABLE IF NOT EXISTS generated_images (
 
 CREATE INDEX IF NOT EXISTS idx_generated_images_user_created
     ON generated_images(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS guest_sessions (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT UNIQUE NOT NULL,
+    requests_used INTEGER NOT NULL DEFAULT 0,
+    request_limit INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'exhausted', 'converted', 'revoked')),
+    ip_hash TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    last_provider TEXT,
+    last_model TEXT,
+    converted_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    converted_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_active_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_guest_sessions_status_created
+    ON guest_sessions(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_guest_sessions_ip_created
+    ON guest_sessions(ip_hash, created_at);
 """
 
 _LIKE_RE = re.compile(r"\bLIKE\b", re.IGNORECASE)

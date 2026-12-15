@@ -34,6 +34,7 @@ from app.services.web_search import JinaSearchService
 SESSION_COOKIE_NAME = "aura_session"
 REFRESH_COOKIE_NAME = "aura_refresh"
 CSRF_COOKIE_NAME = "aura_csrf"
+GUEST_COOKIE_NAME = "aura_guest"
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -87,6 +88,32 @@ def clear_auth_cookies(response: Response, settings: Settings | None = None) -> 
     response.delete_cookie(key=SESSION_COOKIE_NAME, **kwargs)
     response.delete_cookie(key=REFRESH_COOKIE_NAME, **kwargs)
     response.delete_cookie(key=CSRF_COOKIE_NAME, **kwargs)
+
+
+def set_guest_cookie(
+    response: Response,
+    *,
+    settings: Settings,
+    raw_guest_token: str,
+    max_age_seconds: int = 30 * 86400,
+) -> None:
+    response.set_cookie(
+        key=GUEST_COOKIE_NAME,
+        value=raw_guest_token,
+        max_age=max(3600, int(max_age_seconds)),
+        httponly=True,
+        samesite=settings.resolved_cookie_samesite,
+        secure=settings.cookie_secure,
+        path="/",
+    )
+
+
+def clear_guest_cookie(response: Response, settings: Settings | None = None) -> None:
+    kwargs: dict[str, Any] = {"path": "/"}
+    if settings is not None:
+        kwargs["samesite"] = settings.resolved_cookie_samesite
+        kwargs["secure"] = settings.cookie_secure
+    response.delete_cookie(key=GUEST_COOKIE_NAME, **kwargs)
 
 
 def get_app_settings(request: Request) -> Settings:

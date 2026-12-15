@@ -13,7 +13,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging_config import configure_logging
 from app.db.database import Database
-from app.routers import admin, agents, auth, chat, conversations, documents, health, images, memory, productivity, research, voice
+from app.routers import admin, agents, auth, chat, conversations, documents, guest, health, images, memory, productivity, research, voice
 from app.services.delivery_providers import (
     EmailDeliveryService,
     GoogleOAuthService,
@@ -150,6 +150,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(auth.google_redirect_router)
     app.include_router(admin.router)
+    app.include_router(guest.router)
     app.include_router(agents.router)
     app.include_router(conversations.router)
     app.include_router(chat.router)

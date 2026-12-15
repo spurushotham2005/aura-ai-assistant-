@@ -1446,3 +1446,304 @@ class AuthRepository:
         ) as c:
             msgs = [dict(r) for r in await c.fetchall()]
         return {"conversation": dict(conv), "messages": msgs}
+
+    # ------------------------------------------------------------------
+    # Guest Mode Configuration, Atomic Quota Tracking & Analytics
+    # ------------------------------------------------------------------
+
+    GUEST_SETTINGS_KEY = "guest_mode"
+    DEFAULT_GUEST_ENABLED = True
+    DEFAULT_GUEST_REQUEST_LIMIT = 5
+
+    @staticmethod
+    def _serialize_guest_session(row: Any, *, effective_limit: int | None = None) -> dict[str, Any]:
+        used = max(0, int(row["requests_used"] or 0))
+        stored_limit = max(1, int(row["request_limit"] or 5))
+        limit_val = max(1, int(effective_limit)) if effective_limit is not None else stored_limit
+        remaining = max(0, limit_val - used)
+        raw_status = str(row["status"] or "active")
+        is_closed = raw_status in ("converted", "revoked")
+        exhausted = (not is_closed) and (used >= limit_val or remaining == 0)
+        return {
+            "id": row["id"],
+            "requests_used": used,
+            "request_limit": limit_val,
+            "remaining": 0 if is_closed else remaining,
+            "exhausted": exhausted,
+            "status": "exhausted" if exhausted else raw_status,
+            "total_tokens": max(0, int(row["total_tokens"] or 0)),
+            "last_provider": row["last_provider"],
+            "last_model": row["last_model"],
+            "converted_user_id": row["converted_user_id"],
+            "converted_at": row["converted_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "last_active_at": row["last_active_at"],
+        }
+
+    async def get_guest_config(self) -> dict[str, Any]:
+        async with self.conn.execute(
+            "SELECT value_json, updated_at FROM app_settings WHERE key = ?",
+            (self.GUEST_SETTINGS_KEY,),
+        ) as c:
+            row = await c.fetchone()
+        if row is None:
+            return {
+                "enabled": self.DEFAULT_GUEST_ENABLED,
+                "request_limit": self.DEFAULT_GUEST_REQUEST_LIMIT,
+                "updated_at": None,
+            }
+        try:
+            parsed = json.loads(row["value_json"] or "{}")
+        except json.JSONDecodeError:
+            parsed = {}
+        enabled = bool(parsed.get("enabled", self.DEFAULT_GUEST_ENABLED))
+        try:
+            limit_val = int(parsed.get("request_limit", self.DEFAULT_GUEST_REQUEST_LIMIT))
+        except (TypeError, ValueError):
+            limit_val = self.DEFAULT_GUEST_REQUEST_LIMIT
+        limit_val = max(1, min(100, limit_val))
+        return {
+            "enabled": enabled,
+            "request_limit": limit_val,
+            "updated_at": row["updated_at"],
+        }
+
+    async def update_guest_config(self, *, enabled: bool, request_limit: int) -> dict[str, Any]:
+        now = now_iso()
+        safe_limit = max(1, min(100, int(request_limit)))
+        payload = json.dumps({"enabled": bool(enabled), "request_limit": safe_limit})
+        await self.conn.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (self.GUEST_SETTINGS_KEY, payload, now),
+        )
+        await self.conn.commit()
+        return {"enabled": bool(enabled), "request_limit": safe_limit, "updated_at": now}
+
+    async def create_guest_session(
+        self,
+        *,
+        raw_token: str,
+        request_limit: int,
+        ip_hash: str = "",
+        user_agent: str = "",
+    ) -> dict[str, Any]:
+        guest_id = _new_id()
+        now = now_iso()
+        safe_limit = max(1, min(100, int(request_limit)))
+        await self.conn.execute(
+            """
+            INSERT INTO guest_sessions (
+                id, token_hash, requests_used, request_limit, status, ip_hash, user_agent,
+                total_tokens, last_provider, last_model, converted_user_id, converted_at,
+                created_at, updated_at, last_active_at
+            )
+            VALUES (?, ?, 0, ?, 'active', ?, ?, 0, NULL, NULL, NULL, NULL, ?, ?, ?)
+            """,
+            (guest_id, hash_token(raw_token), safe_limit, ip_hash[:128], user_agent[:300], now, now, now),
+        )
+        await self.conn.commit()
+        async with self.conn.execute("SELECT * FROM guest_sessions WHERE id = ?", (guest_id,)) as c:
+            row = await c.fetchone()
+        assert row is not None
+        return self._serialize_guest_session(row, effective_limit=safe_limit)
+
+    async def get_guest_session_by_token(
+        self,
+        raw_token: str,
+        *,
+        effective_limit: int | None = None,
+    ) -> dict[str, Any] | None:
+        cleaned = (raw_token or "").strip()
+        if not cleaned:
+            return None
+        async with self.conn.execute(
+            "SELECT * FROM guest_sessions WHERE token_hash = ? LIMIT 1",
+            (hash_token(cleaned),),
+        ) as c:
+            row = await c.fetchone()
+        if row is None:
+            return None
+        return self._serialize_guest_session(row, effective_limit=effective_limit)
+
+    async def count_recent_guest_sessions_by_ip(self, ip_hash: str, *, since_iso: str) -> int:
+        if not ip_hash:
+            return 0
+        async with self.conn.execute(
+            "SELECT COUNT(*) FROM guest_sessions WHERE ip_hash = ? AND created_at >= ?",
+            (ip_hash[:128], since_iso),
+        ) as c:
+            row = await c.fetchone()
+        return int(row[0] or 0) if row else 0
+
+    async def consume_guest_request_atomic(
+        self,
+        guest_id: str,
+        *,
+        effective_limit: int,
+    ) -> dict[str, Any] | None:
+        """Atomically reserve 1 guest AI request across all providers; returns None if limit reached."""
+        now = now_iso()
+        safe_limit = max(1, min(100, int(effective_limit)))
+        async with self.conn.execute(
+            """
+            UPDATE guest_sessions
+            SET requests_used = requests_used + 1,
+                request_limit = ?,
+                status = CASE WHEN requests_used + 1 >= ? THEN 'exhausted' ELSE 'active' END,
+                updated_at = ?,
+                last_active_at = ?
+            WHERE id = ?
+              AND status IN ('active', 'exhausted')
+              AND requests_used < ?
+            """,
+            (safe_limit, safe_limit, now, now, guest_id, safe_limit),
+        ) as cursor:
+            updated_rows = int(cursor.rowcount or 0)
+        await self.conn.commit()
+        if updated_rows != 1:
+            return None
+        async with self.conn.execute("SELECT * FROM guest_sessions WHERE id = ?", (guest_id,)) as c:
+            row = await c.fetchone()
+        if row is None:
+            return None
+        return self._serialize_guest_session(row, effective_limit=safe_limit)
+
+    async def refund_guest_request(self, guest_id: str, *, effective_limit: int) -> None:
+        """Refund a reserved request if upstream AI failed before delivering any tokens."""
+        now = now_iso()
+        safe_limit = max(1, min(100, int(effective_limit)))
+        await self.conn.execute(
+            """
+            UPDATE guest_sessions
+            SET requests_used = MAX(0, requests_used - 1),
+                status = CASE WHEN MAX(0, requests_used - 1) >= ? THEN 'exhausted' ELSE 'active' END,
+                updated_at = ?
+            WHERE id = ? AND status IN ('active', 'exhausted')
+            """,
+            (safe_limit, now, guest_id),
+        )
+        await self.conn.commit()
+
+    async def record_guest_usage(
+        self,
+        *,
+        guest_id: str,
+        provider: str,
+        model: str,
+        total_tokens: int,
+    ) -> None:
+        now = now_iso()
+        await self.conn.execute(
+            """
+            UPDATE guest_sessions
+            SET total_tokens = total_tokens + ?,
+                last_provider = ?,
+                last_model = ?,
+                updated_at = ?,
+                last_active_at = ?
+            WHERE id = ?
+            """,
+            (max(0, int(total_tokens)), (provider or "")[:40], (model or "")[:120], now, now, guest_id),
+        )
+        await self.conn.commit()
+
+    async def convert_guest_session_to_user(self, raw_token: str, user_id: str) -> bool:
+        """Mark a guest session converted upon successful registration, email login, or Google OAuth."""
+        cleaned = (raw_token or "").strip()
+        if not cleaned or not user_id:
+            return False
+        now = now_iso()
+        async with self.conn.execute(
+            """
+            UPDATE guest_sessions
+            SET status = 'converted',
+                converted_user_id = ?,
+                converted_at = ?,
+                updated_at = ?,
+                last_active_at = ?
+            WHERE token_hash = ? AND status IN ('active', 'exhausted')
+            """,
+            (user_id, now, now, now, hash_token(cleaned)),
+        ) as cursor:
+            changed = int(cursor.rowcount or 0)
+        await self.conn.commit()
+        return changed > 0
+
+    async def get_admin_guest_stats(self) -> dict[str, Any]:
+        config = await self.get_guest_config()
+        async with self.conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_sessions,
+                COUNT(*) FILTER (WHERE status = 'active') AS active_sessions,
+                COUNT(*) FILTER (WHERE status = 'exhausted') AS exhausted_sessions,
+                COUNT(*) FILTER (WHERE status = 'converted') AS converted_sessions,
+                COUNT(*) FILTER (WHERE status = 'revoked') AS revoked_sessions,
+                COALESCE(SUM(requests_used), 0) AS total_requests,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens
+            FROM guest_sessions
+            """
+        ) as c:
+            summary = await c.fetchone()
+
+        async with self.conn.execute(
+            """
+            SELECT provider, model, COUNT(*) AS requests,
+                   COUNT(*) FILTER (WHERE success = 0) AS failures,
+                   COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens,
+                   COALESCE(AVG(latency_ms), 0) AS avg_latency_ms
+            FROM ai_usage_logs
+            WHERE feature = 'guest_chat'
+            GROUP BY provider, model
+            ORDER BY requests DESC
+            LIMIT 20
+            """
+        ) as c:
+            by_provider = [
+                {
+                    "provider": r["provider"],
+                    "model": r["model"],
+                    "requests": int(r["requests"] or 0),
+                    "failures": int(r["failures"] or 0),
+                    "total_tokens": int(r["total_tokens"] or 0),
+                    "avg_latency_ms": float(r["avg_latency_ms"] or 0.0),
+                }
+                for r in await c.fetchall()
+            ]
+
+        async with self.conn.execute(
+            """
+            SELECT id, requests_used, request_limit, status, total_tokens,
+                   last_provider, last_model, converted_user_id, created_at, last_active_at
+            FROM guest_sessions
+            ORDER BY last_active_at DESC
+            LIMIT 20
+            """
+        ) as c:
+            recent_sessions = [dict(r) for r in await c.fetchall()]
+
+        total_sessions = int(summary["total_sessions"] or 0) if summary else 0
+        converted_sessions = int(summary["converted_sessions"] or 0) if summary else 0
+        conversion_rate = round((converted_sessions / total_sessions) * 100, 1) if total_sessions else 0.0
+        return {
+            "enabled": config["enabled"],
+            "request_limit": config["request_limit"],
+            "updated_at": config["updated_at"],
+            "total_sessions": total_sessions,
+            "active_sessions": int(summary["active_sessions"] or 0) if summary else 0,
+            "exhausted_sessions": int(summary["exhausted_sessions"] or 0) if summary else 0,
+            "converted_sessions": converted_sessions,
+            "revoked_sessions": int(summary["revoked_sessions"] or 0) if summary else 0,
+            "total_requests": int(summary["total_requests"] or 0) if summary else 0,
+            "total_tokens": int(summary["total_tokens"] or 0) if summary else 0,
+            "conversion_rate": conversion_rate,
+            "by_provider": by_provider,
+            "recent_sessions": recent_sessions,
+        }
