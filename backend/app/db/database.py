@@ -610,7 +610,14 @@ class Database:
         target = parse_postgres_dsn(self._database_url, default_ssl_mode=self._ssl_mode)
         ssl_arg: ssl.SSLContext | bool = False
         if target["ssl_required"]:
-            ssl_arg = ssl.create_default_context()
+            ctx = ssl.create_default_context()
+            if target["sslmode"] in ("verify-ca", "verify-full"):
+                if target["sslmode"] == "verify-ca":
+                    ctx.check_hostname = False
+            else:
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+            ssl_arg = ctx
 
         try:
             self._pg_pool = await asyncpg.create_pool(
