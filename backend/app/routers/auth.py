@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi.responses import RedirectResponse
 
 from app.core.config import Settings
 from app.core.exceptions import AuraError, ConflictError, ForbiddenError, UnauthorizedError
@@ -63,6 +64,7 @@ from app.services.security import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
+google_redirect_router = APIRouter(prefix="/auth", tags=["authentication"])
 
 
 def _check_account_not_locked(user: dict[str, Any]) -> None:
@@ -735,13 +737,13 @@ async def reset_password(
 # ------------------------------------------------------------------
 
 
-@router.get("/google/start")
-async def google_oauth_start(
+async def _build_google_authorize_url(
+    *,
     request: Request,
-    settings: Settings = Depends(get_app_settings),
-    google_svc: GoogleOAuthService = Depends(get_google_oauth_service),
-    limiter: PersistentAuthRateLimiter = Depends(get_auth_rate_limiter),
-) -> dict[str, Any]:
+    settings: Settings,
+    google_svc: GoogleOAuthService,
+    limiter: PersistentAuthRateLimiter,
+) -> str:
     ip_addr, _ua = extract_client_meta(request)
     await limiter.check_rate_limit("google_oauth_start", ip_addr or "local", max_requests=25, window_seconds=60)
     if not google_svc.is_configured:
@@ -759,19 +761,19 @@ async def google_oauth_start(
         nonce=nonce,
         redirect_to="/dashboard",
     )
-    auth_url = google_svc.build_authorize_url(state=state, code_challenge=challenge, nonce=nonce)
-    return {"authorize_url": auth_url, "flow": "unified"}
+    return google_svc.build_authorize_url(state=state, code_challenge=challenge, nonce=nonce)
 
 
-@router.post("/google/callback")
-async def google_oauth_callback(
-    payload: GoogleCallbackRequest,
+async def _complete_google_oauth_login(
+    *,
+    code: str,
+    state: str,
     request: Request,
     response: Response,
-    settings: Settings = Depends(get_app_settings),
-    auth_repo: AuthRepository = Depends(get_auth_repo),
-    google_svc: GoogleOAuthService = Depends(get_google_oauth_service),
-    limiter: PersistentAuthRateLimiter = Depends(get_auth_rate_limiter),
+    settings: Settings,
+    auth_repo: AuthRepository,
+    google_svc: GoogleOAuthService,
+    limiter: PersistentAuthRateLimiter,
 ) -> dict[str, Any]:
     ip_addr, ua = extract_client_meta(request)
     await limiter.check_rate_limit("google_oauth_cb", ip_addr or "local", max_requests=25, window_seconds=60)
@@ -781,10 +783,10 @@ async def google_oauth_callback(
             code="GOOGLE_OAUTH_NOT_CONFIGURED",
             status_code=503,
         )
-    state_data = verify_oauth_state(settings.auth_secret_key, payload.state)
+    state_data = verify_oauth_state(settings.auth_secret_key, state)
 
     claims = await google_svc.exchange_code_and_verify_id_token(
-        code=payload.code,
+        code=code,
         code_verifier=state_data["cv"],
         expected_nonce=state_data.get("nonce"),
     )
@@ -851,6 +853,118 @@ async def google_oauth_callback(
     )
     sess["redirect_to"] = "/dashboard"
     return sess
+
+
+@router.get("/google/start")
+async def google_oauth_start(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+    google_svc: GoogleOAuthService = Depends(get_google_oauth_service),
+    limiter: PersistentAuthRateLimiter = Depends(get_auth_rate_limiter),
+) -> dict[str, Any]:
+    auth_url = await _build_google_authorize_url(
+        request=request,
+        settings=settings,
+        google_svc=google_svc,
+        limiter=limiter,
+    )
+    return {"authorize_url": auth_url, "flow": "unified"}
+
+
+@router.post("/google/callback")
+async def google_oauth_callback(
+    payload: GoogleCallbackRequest,
+    request: Request,
+    response: Response,
+    settings: Settings = Depends(get_app_settings),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+    google_svc: GoogleOAuthService = Depends(get_google_oauth_service),
+    limiter: PersistentAuthRateLimiter = Depends(get_auth_rate_limiter),
+) -> dict[str, Any]:
+    return await _complete_google_oauth_login(
+        code=payload.code,
+        state=payload.state,
+        request=request,
+        response=response,
+        settings=settings,
+        auth_repo=auth_repo,
+        google_svc=google_svc,
+        limiter=limiter,
+    )
+
+
+@google_redirect_router.get("/google/login")
+async def google_oauth_login_redirect(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+    google_svc: GoogleOAuthService = Depends(get_google_oauth_service),
+    limiter: PersistentAuthRateLimiter = Depends(get_auth_rate_limiter),
+) -> RedirectResponse:
+    """Direct browser redirect endpoint to start Google OAuth 2.0 via FastAPI backend."""
+    frontend_base = settings.frontend_origin.rstrip("/")
+    try:
+        auth_url = await _build_google_authorize_url(
+            request=request,
+            settings=settings,
+            google_svc=google_svc,
+            limiter=limiter,
+        )
+    except AuraError as exc:
+        return RedirectResponse(
+            url=f"{frontend_base}/login?auth_error={quote(exc.message, safe='')}",
+            status_code=302,
+        )
+    return RedirectResponse(url=auth_url, status_code=302)
+
+
+@google_redirect_router.get("/google/callback")
+async def google_oauth_callback_redirect(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    settings: Settings = Depends(get_app_settings),
+    auth_repo: AuthRepository = Depends(get_auth_repo),
+    google_svc: GoogleOAuthService = Depends(get_google_oauth_service),
+    limiter: PersistentAuthRateLimiter = Depends(get_auth_rate_limiter),
+) -> RedirectResponse:
+    """Direct FastAPI Google OAuth callback: verifies token, sets HttpOnly cookies, redirects to Vercel."""
+    frontend_base = settings.frontend_origin.rstrip("/")
+    if error:
+        safe_err = f"Google sign-in declined: {error.strip()[:60]}"
+        return RedirectResponse(
+            url=f"{frontend_base}/login?auth_error={quote(safe_err, safe='')}",
+            status_code=302,
+        )
+    if not code.strip() or not state.strip():
+        return RedirectResponse(
+            url=f"{frontend_base}/login?auth_error={quote('Invalid Google OAuth callback parameters.', safe='')}",
+            status_code=302,
+        )
+
+    redirect_resp = RedirectResponse(url=f"{frontend_base}/dashboard", status_code=302)
+    try:
+        await _complete_google_oauth_login(
+            code=code.strip(),
+            state=state.strip(),
+            request=request,
+            response=redirect_resp,
+            settings=settings,
+            auth_repo=auth_repo,
+            google_svc=google_svc,
+            limiter=limiter,
+        )
+    except AuraError as exc:
+        return RedirectResponse(
+            url=f"{frontend_base}/login?auth_error={quote(exc.message, safe='')}",
+            status_code=302,
+        )
+    except Exception:
+        return RedirectResponse(
+            url=f"{frontend_base}/login?auth_error={quote('Could not complete Google authentication.', safe='')}",
+            status_code=302,
+        )
+    return redirect_resp
 
 
 # ------------------------------------------------------------------

@@ -259,7 +259,10 @@ class Settings(BaseSettings):
     founder_phone: str = Field(default="+919741025568", alias="FOUNDER_ADMIN_PHONE")
     founder_admin_password: str = Field(default="", alias="FOUNDER_ADMIN_PASSWORD")
     admin_bootstrap_token: str = Field(default="", alias="ADMIN_BOOTSTRAP_TOKEN")
-    frontend_origin: str = Field(default="http://localhost:5173", alias="FRONTEND_ORIGIN")
+    frontend_origin: str = Field(
+        default="http://localhost:5173",
+        validation_alias=AliasChoices("FRONTEND_ORIGIN", "FRONTEND_URL"),
+    )
     cookie_samesite: str = Field(default="lax", alias="COOKIE_SAMESITE")
     cookie_secure_raw: str = Field(default="", alias="COOKIE_SECURE")
     session_ttl_hours: int = Field(default=168, alias="SESSION_TTL_HOURS")
@@ -348,14 +351,19 @@ class Settings(BaseSettings):
                     cur = ""
             setattr(self, attr, cur)
 
-        # Normalize FRONTEND_ORIGIN and GOOGLE_REDIRECT_URI cleanly for Render/Vercel production.
+        # Normalize FRONTEND_ORIGIN / FRONTEND_URL and GOOGLE_REDIRECT_URI cleanly for Render/Vercel production.
         cleaned_front = _strip_wrapping_quotes(self.frontend_origin).rstrip("/")
         if cleaned_front.lower() in _PLACEHOLDER_KEYS:
             cleaned_front = ""
         if not cleaned_front:
-            cleaned_front = _strip_wrapping_quotes(
-                _read_key_from_candidates("FRONTEND_ORIGIN", normalize_bearer=False)
-            ).rstrip("/")
+            for fe_env in ("FRONTEND_ORIGIN", "FRONTEND_URL"):
+                cleaned_front = _strip_wrapping_quotes(
+                    _read_key_from_candidates(fe_env, normalize_bearer=False)
+                ).rstrip("/")
+                if cleaned_front.lower() in _PLACEHOLDER_KEYS:
+                    cleaned_front = ""
+                if cleaned_front:
+                    break
         self.frontend_origin = cleaned_front or "http://localhost:5173"
 
         explicit_redirect = (

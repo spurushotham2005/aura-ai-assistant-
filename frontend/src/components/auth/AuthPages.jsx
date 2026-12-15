@@ -135,12 +135,16 @@ export function AuthPages({
   });
 
   useEffect(() => {
-    setErrorMsg('');
+    const authError = queryParams.get('auth_error');
+    setErrorMsg(authError ? authError.slice(0, 240) : '');
     setSuccessMsg('');
     setOtpCode('');
     setRemainingAttempts(null);
     setLockoutSeconds(0);
     setChallengeState({ required: false, token: '', prompt: '', answer: '' });
+    if (authError && typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState({}, '', route);
+    }
     if (queryParams.get('email')) {
       setEmail(queryParams.get('email'));
     }
