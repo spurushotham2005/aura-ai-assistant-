@@ -505,9 +505,7 @@ export function Sidebar({
                       className={`sidebar-agent-row ${active ? 'sidebar-agent-row--active' : ''}`}
                       onClick={() => {
                         onSelectAgent(agent.id);
-                        if (agent.id === 'research') {
-                          onChangeView('research');
-                        } else if (activeView === 'memory' || activeView === 'library' || activeView === 'tasks') {
+                        if (activeView !== 'chat' && activeView !== 'home') {
                           onChangeView('chat');
                         }
                         closeIfMobile();

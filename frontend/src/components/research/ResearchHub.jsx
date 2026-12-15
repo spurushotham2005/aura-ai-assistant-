@@ -15,7 +15,6 @@ import {
   History,
   Layers,
   Link2,
-  MessageSquare,
   MessageSquarePlus,
   Search,
   ShieldAlert,
@@ -24,7 +23,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import { CitationList } from './CitationList';
-import { extractRecentResearchSessions } from '../../services/spatialData';
 import { formatRelativeTime } from '../../services/workspacePrefs';
 
 const RESEARCH_MODES = [
@@ -64,7 +62,6 @@ export function ResearchHub({
   isRunning = false,
   statusText = '',
   errorMessage = '',
-  conversations = [],
   onRunResearch,
   onStopResearch,
   onSummarizeUrl,
@@ -73,7 +70,6 @@ export function ResearchHub({
   onDeleteReport,
   onSaveReportToMemory,
   onContinueInChat,
-  onSelectConversation,
 }) {
   const [queryText, setQueryText] = useState('');
   const [compareA, setCompareA] = useState('');
@@ -85,7 +81,6 @@ export function ResearchHub({
   const [historyView, setHistoryView] = useState('all'); // 'all' | 'saved'
   const [copiedReport, setCopiedReport] = useState(false);
 
-  const researchSessions = extractRecentResearchSessions(conversations);
   const starterPrompts = useMemo(
     () =>
       researchAgent?.starter_prompts || [
@@ -624,35 +619,6 @@ export function ResearchHub({
           </div>
         )}
       </div>
-
-      {/* Legacy Conversation Research Sessions */}
-      {researchSessions.length > 0 && (
-        <div className="research-section-block">
-          <div className="sidebar-section-label">
-            <span>Chat Research Threads ({researchSessions.length})</span>
-          </div>
-          <div className="cards-grid">
-            {researchSessions.slice(0, 4).map((conv) => (
-              <button
-                key={conv.id}
-                type="button"
-                className="glass-card glass-card--interactive memory-card"
-                style={{ textAlign: 'left', cursor: 'pointer' }}
-                onClick={() => onSelectConversation?.(conv.id)}
-              >
-                <div className="memory-card-top">
-                  <span className="category-badge">
-                    <MessageSquare size={11} style={{ marginRight: 5, verticalAlign: 'middle' }} />
-                    {conv.message_count ?? conv.messages?.length ?? 0} messages
-                  </span>
-                  <ArrowRight size={14} style={{ color: 'var(--accent-cyan)' }} />
-                </div>
-                <p className="memory-content-text">{conv.title}</p>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
     </section>
   );
 }

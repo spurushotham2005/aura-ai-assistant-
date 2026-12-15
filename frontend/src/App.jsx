@@ -2,17 +2,10 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { api, setInMemoryCsrfToken, setUnauthorizedHandler } from './services/api';
-import { streamAuraChat, streamAuraResearch, streamGuestChat } from './services/sse';
+import { streamAuraChat, streamGuestChat } from './services/sse';
 import { useAppRouter } from './services/router';
 import { AuthPages } from './components/auth/AuthPages';
 import { GuestLimitModal, GuestUsageBar } from './components/auth/GuestMode';
-import {
-  INITIAL_CONVERSATIONS,
-  INITIAL_DOCUMENTS,
-  INITIAL_TASKS,
-  MOCK_AGENTS,
-  streamMockAuraChat,
-} from './services/mockAi';
 import { AmbientBackdrop } from './components/layout/AmbientBackdrop';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
@@ -55,8 +48,14 @@ const SettingsModal = lazy(() =>
 );
 
 const PREFS_STORAGE_KEY = 'aura_ai_prefs_v2';
-const MOCK_STORAGE_KEY = 'aura_ai_mock_data_v2';
 const VALID_SPEED_MODES = new Set(['aura-auto', 'high', 'medium', 'low']);
+const FALLBACK_AGENTS = [
+  { id: 'conversational', name: 'AURA Core', tagline: 'General assistant for anything.' },
+  { id: 'research', name: 'Research Agent', tagline: 'Search and analyze the latest information.' },
+  { id: 'coding', name: 'Coding Agent', tagline: 'Write, debug and explain code.' },
+  { id: 'document', name: 'Document Analyst', tagline: 'Summarize and analyze your documents.' },
+  { id: 'productivity', name: 'Productivity Agent', tagline: 'Plan, organize and get things done.' },
+];
 const VALID_VIEWS = new Set(['home', 'chat', 'memory', 'library', 'research', 'tasks']);
 const MOBILE_BREAKPOINT_PX = 820;
 
@@ -147,19 +146,9 @@ function loadSavedPrefs() {
   }
 }
 
-function loadSavedMockData() {
-  try {
-    const raw = localStorage.getItem(MOCK_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
 export default function App() {
   const { pathname, search: locationSearch, navigate } = useAppRouter();
   const savedPrefs = useMemo(() => loadSavedPrefs(), []);
-  const savedMock = useMemo(() => loadSavedMockData(), []);
 
   const [authSession, setAuthSession] = useState({
     loading: true,
@@ -183,7 +172,7 @@ export default function App() {
   const [providersStatus, setProvidersStatus] = useState(null);
   const isGuest = !authSession.authenticated && guestSession.active;
 
-  const [responseMode] = useState('backend');
+  const responseMode = 'backend';
   const [reducedMotion, setReducedMotion] = useState(Boolean(savedPrefs.reducedMotion));
   const [selectedSpeedMode, setSelectedSpeedMode] = useState(() =>
     VALID_SPEED_MODES.has(savedPrefs.speedMode) ? savedPrefs.speedMode : 'aura-auto'
@@ -217,7 +206,7 @@ export default function App() {
     defaultSarvamModel: 'sarvam-105b',
   });
   const [voiceCapabilities, setVoiceCapabilities] = useState(null);
-  const [agents, setAgents] = useState(MOCK_AGENTS);
+  const [agents, setAgents] = useState(FALLBACK_AGENTS);
   const [speedModes, setSpeedModes] = useState([]);
   const [conversations, setConversations] = useState([]);
   const [activeConvId, setActiveConvId] = useState(null);
@@ -488,19 +477,6 @@ export default function App() {
     workspacePrefs,
   ]);
 
-  // Persist mock workspace only while in mock mode
-  useEffect(() => {
-    if (responseMode !== 'mock') return;
-    try {
-      localStorage.setItem(
-        MOCK_STORAGE_KEY,
-        JSON.stringify({ conversations, documents, productivityItems, memories, preferences, researchReports })
-      );
-    } catch {
-      // ignore
-    }
-  }, [responseMode, conversations, documents, productivityItems, memories, preferences, researchReports]);
-
   const loadBackendBootstrap = useCallback(async () => {
     setErrorBanner('');
     setIsLoadingList(true);
@@ -615,7 +591,7 @@ export default function App() {
     try {
       const [h, a, provCatalog] = await Promise.all([
         api.getHealth().catch(() => null),
-        api.getAgents().catch(() => MOCK_AGENTS),
+        api.getAgents().catch(() => FALLBACK_AGENTS),
         api.getProviders(false).catch(() => null),
       ]);
       if (Array.isArray(a) && a.length > 0) setAgents(a);
@@ -887,41 +863,26 @@ export default function App() {
     loadPublicGuestMetadata();
   }, [authSession.authenticated, authSession.loading, guestSession.active, loadPublicGuestMetadata]);
 
-  // Auto-select mock/backend data ONLY when authenticated
+  // Load live backend workspace data ONLY when authenticated
   useEffect(() => {
     if (authSession.loading || !authSession.authenticated) return;
-    if (responseMode === 'backend') {
-      setActiveConvId(null);
-      setMessages([]);
-      setAttachedDocs([]);
-      lastSearchRef.current = '';
-      loadBackendBootstrap();
-    } else {
-      setErrorBanner('');
-      setAgents(MOCK_AGENTS);
-      setConversations(savedMock?.conversations || INITIAL_CONVERSATIONS);
-      setDocuments(savedMock?.documents || INITIAL_DOCUMENTS);
-      setProductivityItems(savedMock?.productivityItems || INITIAL_TASKS);
-      setMemories(savedMock?.memories || []);
-      setPreferences(savedMock?.preferences || DEFAULT_PREFS);
-      setResearchReports(savedMock?.researchReports || []);
-      setResearchStatus({ jina_configured: false, provider: 'jina', max_search_results: 5 });
-      setActiveConvId(null);
-      setMessages([]);
-      setAttachedDocs([]);
-    }
-  }, [authSession.authenticated, authSession.loading, authSession.user?.id, responseMode, loadBackendBootstrap, savedMock]);
+    setActiveConvId(null);
+    setMessages([]);
+    setAttachedDocs([]);
+    lastSearchRef.current = '';
+    loadBackendBootstrap();
+  }, [authSession.authenticated, authSession.loading, authSession.user?.id, loadBackendBootstrap]);
 
-  // Debounced conversation search in backend mode (avoids duplicate initial fetch on bootstrap)
+  // Debounced conversation search (avoids duplicate initial fetch on bootstrap)
   useEffect(() => {
-    if (!authSession.authenticated || responseMode !== 'backend') return;
+    if (!authSession.authenticated) return;
     if (search === lastSearchRef.current) return;
     const timer = setTimeout(() => {
       lastSearchRef.current = search;
       api.listConversations(search).then(setConversations).catch(() => {});
     }, 200);
     return () => clearTimeout(timer);
-  }, [authSession.authenticated, search, responseMode]);
+  }, [authSession.authenticated, search]);
 
   // Escape closes dialogs, mobile drawer & settings
   useEffect(() => {
@@ -943,31 +904,13 @@ export default function App() {
       }
       return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
     });
-    if (responseMode === 'backend') return sorted;
-    const q = search.trim().toLowerCase();
-    if (!q) return sorted;
-    return sorted.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        (c.messages || []).some((m) => (m.content || '').toLowerCase().includes(q))
-    );
-  }, [conversations, search, responseMode]);
+    return sorted;
+  }, [conversations]);
 
   const handleSelectConversation = async (convId) => {
     if (isStreaming) return;
     setErrorBanner('');
     voice.stopSpeaking();
-
-    if (responseMode === 'mock') {
-      const target = conversations.find((c) => c.id === convId);
-      if (!target) return;
-      setActiveConvId(convId);
-      setMessages(target.messages || []);
-      const lastAssistant = [...(target.messages || [])].reverse().find((m) => m.role === 'assistant');
-      setRoutedAgentId(lastAssistant?.agent_id || null);
-      if (target.default_agent) setSelectedAgent(target.default_agent);
-      return;
-    }
 
     setIsLoadingHistory(true);
     try {
@@ -999,12 +942,6 @@ export default function App() {
   };
 
   const handleTogglePin = async (conv) => {
-    if (responseMode === 'mock') {
-      setConversations((prev) =>
-        prev.map((c) => (c.id === conv.id ? { ...c, is_pinned: !c.is_pinned } : c))
-      );
-      return;
-    }
     try {
       await api.updateConversation(conv.id, { is_pinned: !conv.is_pinned });
       const list = await api.listConversations(search);
@@ -1015,13 +952,6 @@ export default function App() {
   };
 
   const handleRenameConversation = async (convId, newTitle) => {
-    if (responseMode === 'mock') {
-      setConversations((prev) =>
-        prev.map((c) => (c.id === convId ? { ...c, title: newTitle } : c))
-      );
-      notify('Conversation renamed');
-      return;
-    }
     try {
       await api.updateConversation(convId, { title: newTitle });
       const list = await api.listConversations(search);
@@ -1039,15 +969,6 @@ export default function App() {
       confirmLabel: 'Delete Chat',
       onConfirm: async () => {
         setConfirmState(null);
-        if (responseMode === 'mock') {
-          setConversations((prev) => prev.filter((c) => c.id !== conv.id));
-          if (activeConvId === conv.id) {
-            setActiveConvId(null);
-            setMessages([]);
-          }
-          notify('Conversation deleted');
-          return;
-        }
         try {
           await api.deleteConversation(conv.id);
           if (activeConvId === conv.id) {
@@ -1077,26 +998,6 @@ export default function App() {
         : '';
 
     try {
-      if (responseMode === 'mock') {
-        const mockDoc = {
-          id: `doc-${Date.now()}`,
-          filename: file.name,
-          mime_type: file.type || (isLocalImg ? 'image/png' : 'text/plain'),
-          size_bytes: file.size || 512,
-          char_count: Math.max(120, Math.round((file.size || 512) * 0.75)),
-          chunk_count: Math.max(1, Math.ceil((file.size || 512) / 1600)),
-          previewUrl,
-          created_at: new Date().toISOString(),
-        };
-        setDocuments((prev) => [mockDoc, ...prev]);
-        setAttachedDocs((prev) =>
-          replaceId
-            ? prev.map((d) => (d.id === replaceId ? mockDoc : d))
-            : [...prev, mockDoc]
-        );
-        notify(`${replaceId ? 'Replaced' : 'Attached'} "${file.name}"`);
-        return mockDoc;
-      }
       const uploaded = await api.uploadDocument(file, activeConvId);
       const enriched = previewUrl ? { ...uploaded, previewUrl } : uploaded;
       setDocuments((prev) => [enriched, ...prev]);
@@ -1135,17 +1036,6 @@ export default function App() {
   };
 
   const handleInspectDocument = async (docId) => {
-    if (responseMode === 'mock') {
-      const doc = documents.find((d) => d.id === docId);
-      if (doc) {
-        setInspectedDoc({
-          ...doc,
-          preview_text: 'Mock preview content for ' + doc.filename,
-          summary: '',
-        });
-      }
-      return;
-    }
     setIsLoadingInspect(true);
     try {
       const detail = await api.getDocument(docId);
@@ -1170,13 +1060,6 @@ export default function App() {
       confirmLabel: 'Delete Document',
       onConfirm: async () => {
         setConfirmState(null);
-        if (responseMode === 'mock') {
-          setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
-          setAttachedDocs((prev) => prev.filter((d) => d.id !== doc.id));
-          if (inspectedDoc?.id === doc.id) setInspectedDoc(null);
-          notify('Document deleted');
-          return;
-        }
         try {
           await api.deleteDocument(doc.id);
           setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
@@ -1192,18 +1075,6 @@ export default function App() {
 
   // Memory Management
   const handleCreateMemory = async (payload) => {
-    if (responseMode === 'mock') {
-      const item = {
-        id: `mem-${Date.now()}`,
-        is_active: true,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        ...payload,
-      };
-      setMemories((prev) => [item, ...prev]);
-      notify('Memory saved');
-      return true;
-    }
     try {
       const created = await api.createMemory(payload);
       setMemories((prev) => [created, ...prev]);
@@ -1216,15 +1087,6 @@ export default function App() {
   };
 
   const handleUpdateMemory = async (memoryId, payload) => {
-    if (responseMode === 'mock') {
-      setMemories((prev) =>
-        prev.map((m) =>
-          m.id === memoryId ? { ...m, ...payload, updated_at: new Date().toISOString() } : m
-        )
-      );
-      notify('Memory updated');
-      return true;
-    }
     try {
       const updated = await api.updateMemory(memoryId, payload);
       setMemories((prev) => prev.map((m) => (m.id === memoryId ? updated : m)));
@@ -1243,11 +1105,6 @@ export default function App() {
       confirmLabel: 'Delete Memory',
       onConfirm: async () => {
         setConfirmState(null);
-        if (responseMode === 'mock') {
-          setMemories((prev) => prev.filter((m) => m.id !== mem.id));
-          notify('Memory deleted');
-          return;
-        }
         try {
           await api.deleteMemory(mem.id);
           setMemories((prev) => prev.filter((m) => m.id !== mem.id));
@@ -1266,11 +1123,6 @@ export default function App() {
       confirmLabel: 'Clear All',
       onConfirm: async () => {
         setConfirmState(null);
-        if (responseMode === 'mock') {
-          setMemories([]);
-          notify('All memories cleared');
-          return;
-        }
         try {
           await api.clearMemories();
           setMemories([]);
@@ -1285,11 +1137,6 @@ export default function App() {
   const handleSavePreferences = async (nextPrefs) => {
     setIsSavingPrefs(true);
     try {
-      if (responseMode === 'mock') {
-        setPreferences({ ...preferences, ...nextPrefs, updated_at: new Date().toISOString() });
-        notify('Personalization & memory settings saved');
-        return;
-      }
       const saved = await api.updatePreferences(nextPrefs);
       setPreferences(saved);
       notify('Personalization & memory settings saved');
@@ -1301,16 +1148,6 @@ export default function App() {
   };
 
   const handleCreateTask = async (payload) => {
-    if (responseMode === 'mock') {
-      const created = {
-        id: `task-${Date.now()}`,
-        status: 'pending',
-        details: '',
-        ...payload,
-      };
-      setProductivityItems((prev) => [created, ...prev]);
-      return;
-    }
     const created = await api.createProductivityItem({
       ...payload,
       conversation_id: activeConvId,
@@ -1320,37 +1157,18 @@ export default function App() {
 
   const handleToggleTaskDone = async (item) => {
     const nextStatus = item.status === 'done' ? 'pending' : 'done';
-    if (responseMode === 'mock') {
-      setProductivityItems((prev) =>
-        prev.map((it) => (it.id === item.id ? { ...it, status: nextStatus } : it))
-      );
-      return;
-    }
     const updated = await api.updateProductivityItem(item.id, { status: nextStatus });
     setProductivityItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
   };
 
   const handleDeleteTask = async (itemId) => {
-    if (responseMode === 'mock') {
-      setProductivityItems((prev) => prev.filter((it) => it.id !== itemId));
-      return;
-    }
     await api.deleteProductivityItem(itemId);
     setProductivityItems((prev) => prev.filter((it) => it.id !== itemId));
   };
 
   const handleResetWorkspace = () => {
     handleEndVoiceMode();
-    localStorage.removeItem(MOCK_STORAGE_KEY);
-    if (responseMode === 'mock') {
-      setConversations(INITIAL_CONVERSATIONS);
-      setDocuments(INITIAL_DOCUMENTS);
-      setProductivityItems(INITIAL_TASKS);
-      setMemories([]);
-      setPreferences(DEFAULT_PREFS);
-    } else {
-      loadBackendBootstrap();
-    }
+    loadBackendBootstrap();
     setActiveConvId(null);
     setMessages([]);
     setAttachedDocs([]);
@@ -1577,8 +1395,8 @@ export default function App() {
         id: d.id,
         filename: d.filename,
         mime_type: d.mime_type,
-        url: responseMode === 'mock' ? d.previewUrl : `/api/documents/${d.id}/file`,
-        previewUrl: responseMode === 'mock' ? d.previewUrl : `/api/documents/${d.id}/file`,
+        url: `/api/documents/${d.id}/file`,
+        previewUrl: `/api/documents/${d.id}/file`,
       }));
 
     const userMsg = {
@@ -1607,113 +1425,7 @@ export default function App() {
     isStreamingRefState.current = true;
     setIsStreaming(true);
 
-    if (responseMode === 'mock') {
-      let convId = activeConvId;
-      const derivedTitle = text.length > 48 ? `${text.slice(0, 45).trim()}...` : text;
-      if (!convId) {
-        convId = `conv-${Date.now()}`;
-        setActiveConvId(convId);
-      }
-
-      try {
-        await streamMockAuraChat(
-          {
-            message: text,
-            selectedAgent: agentToUse,
-            model: selectedSpeedMode,
-            attachedDocs,
-          },
-          {
-            signal: controller.signal,
-            onRouting: (route) => {
-              setRoutedAgentId(route.agent_id);
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === tempAssistantId
-                    ? {
-                        ...m,
-                        agent_id: route.agent_id,
-                        model: route.model,
-                        metadata: { routing_reason: route.reason },
-                        statusText: `${route.agent_name} is thinking...`,
-                      }
-                    : m
-                )
-              );
-            },
-            onToken: (delta) => {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === tempAssistantId ? { ...m, content: (m.content || '') + delta } : m
-                )
-              );
-            },
-            onDone: (finalData) => {
-              const finalAssistant = {
-                ...placeholderAssistant,
-                content: finalData.content,
-                agent_id: finalData.agent_id,
-                model: finalData.model,
-                metadata: finalData.metadata,
-              };
-              const completedMessages = [...messages, userMsg, finalAssistant];
-              setMessages(completedMessages);
-              setConversations((prev) => {
-                const exists = prev.some((c) => c.id === convId);
-                const now = new Date().toISOString();
-                if (exists) {
-                  return prev.map((c) =>
-                    c.id === convId
-                      ? {
-                          ...c,
-                          model: selectedSpeedMode,
-                          updated_at: now,
-                          message_count: completedMessages.length,
-                          messages: completedMessages,
-                        }
-                      : c
-                  );
-                }
-                return [
-                  {
-                    id: convId,
-                    title: derivedTitle,
-                    default_agent: agentToUse,
-                    model: selectedSpeedMode,
-                    is_pinned: false,
-                    created_at: now,
-                    updated_at: now,
-                    message_count: completedMessages.length,
-                    messages: completedMessages,
-                  },
-                  ...prev,
-                ];
-              });
-              if (finalData.capturedTask) {
-                setProductivityItems((prev) => [finalData.capturedTask, ...prev]);
-              }
-              voiceRef.current?.handleAssistantFinished(finalAssistant);
-            },
-          }
-        );
-      } catch (err) {
-        if (err.name !== 'AbortError') {
-          const msg = err.message || 'Mock streaming interrupted.';
-          setErrorBanner(msg);
-          setMessages((prev) =>
-            prev.map((m) => (m.id === tempAssistantId ? { ...m, error: msg } : m))
-          );
-          voiceRef.current?.handleTurnError(msg);
-        }
-      } finally {
-        isStreamingRefState.current = false;
-        setIsStreaming(false);
-        abortRef.current = null;
-      }
-      return;
-    }
-
-    // Live Unified FastAPI SSE Mode (Text, Reasoning, Code, Vision, Image Generation)
+    // Live Unified FastAPI SSE Mode (Text, Reasoning, Code, Vision, Image Generation, Research)
     const inVoiceMode = Boolean(
       voiceRef.current?.isVoiceModeActive?.() ?? voiceRef.current?.voiceModeActive
     );
@@ -1764,6 +1476,7 @@ export default function App() {
           model: selectedSpeedMode || 'aura-auto',
           speed_mode: selectedSpeedMode || 'aura-auto',
           document_ids: docsForTurn.map((d) => d.id),
+          research_mode: turnMeta?.researchMode || null,
           voice_mode: inVoiceMode,
           voice_language: inVoiceMode ? activeVoiceLanguage : null,
         },
@@ -1968,137 +1681,24 @@ export default function App() {
     researchAbortRef.current?.abort();
   }, []);
 
-  const handleRunResearchPanel = async ({ query, mode = 'web_search', targetUrl = null }) => {
+  const handleRunResearchPanel = async ({ query, mode = 'web_search' }) => {
     const cleanQuery = (query || '').trim();
-    if (!cleanQuery && !targetUrl) return;
-    if (isResearchRunning) return;
-
-    setResearchError('');
-    setIsResearchRunning(true);
-    setResearchStatusText(
-      mode === 'deep'
-        ? 'Breaking research topic into focused sub-questions...'
-        : 'Searching live multi-source web intelligence...'
-    );
-
-    const draftId = `draft-${Date.now()}`;
-    setActiveResearchReport({
-      id: '',
-      _draftId: draftId,
-      query: cleanQuery,
-      mode,
-      title: cleanQuery.slice(0, 72),
-      summary: '',
-      report_markdown: '',
-      sub_questions: [],
-      sources: [],
-      is_saved: false,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    });
-
-    if (responseMode === 'mock') {
-      const now = new Date().toISOString();
-      const mockReport = {
-        id: `mock-res-${Date.now()}`,
-        query: cleanQuery,
-        mode,
-        title: `[Preview Mode] ${cleanQuery.slice(0, 64)}`,
-        summary: 'Preview Mode simulated research brief (connect FastAPI + Jina AI for live web results).',
-        report_markdown:
-          `> **[Preview Mode]** Real-time internet search is disabled while using Mock AI. Switch to Backend Mode in Settings with \`JINA_API_KEY\` configured to retrieve live verified sources.\n\n` +
-          `## Summary\nSimulated structured framework for: **${cleanQuery}**`,
-        sub_questions:
-          mode === 'deep'
-            ? [`Core facts: ${cleanQuery}`, `Trade-offs & comparison`, `Limitations`]
-            : [],
-        sources: [],
-        is_saved: false,
-        created_at: now,
-        updated_at: now,
-      };
-      upsertResearchReport(mockReport);
-      setIsResearchRunning(false);
-      setResearchStatusText('');
+    if (!cleanQuery) return;
+    if (isGuest) {
+      openGuestFeaturePrompt('research');
       return;
     }
-
-    const controller = new AbortController();
-    researchAbortRef.current = controller;
-
-    try {
-      await streamAuraResearch(
-        {
-          query: cleanQuery,
-          mode,
-          target_url: targetUrl,
-          provider: 'auto',
-          model: selectedSpeedMode || 'aura-auto',
-          save_report: true,
-        },
-        {
-          signal: controller.signal,
-          onEvent: (eventName, data) => {
-            if (eventName === 'status') {
-              setResearchStatusText(data.message || 'Researching...');
-            } else if (eventName === 'token') {
-              setActiveResearchReport((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      report_markdown: (prev.report_markdown || '') + (data.delta || ''),
-                    }
-                  : prev
-              );
-            } else if (eventName === 'artifact') {
-              if (data.report) {
-                upsertResearchReport(data.report);
-              } else {
-                setActiveResearchReport((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        sources: Array.isArray(data.citations) ? data.citations : prev.sources,
-                        sub_questions: Array.isArray(data.sub_questions)
-                          ? data.sub_questions
-                          : prev.sub_questions,
-                      }
-                    : prev
-                );
-              }
-            } else if (eventName === 'done') {
-              if (data.routing?.model) {
-                setRoutedModelMeta(data.routing);
-              }
-              if (data.report) {
-                upsertResearchReport(data.report);
-              }
-            } else if (eventName === 'error') {
-              const msg = data.message || 'Research request failed.';
-              setResearchError(msg);
-              notify(msg, 'error');
-            }
-          },
-        }
-      );
-    } catch (err) {
-      if (err.name !== 'AbortError') {
-        const msg = err.message || 'Research stream failed.';
-        setResearchError(msg);
-        notify(msg, 'error');
-      }
-    } finally {
-      setIsResearchRunning(false);
-      setResearchStatusText('');
-      researchAbortRef.current = null;
-    }
+    setResearchError('');
+    setSelectedAgent('research');
+    setActiveView('chat');
+    await sendMessage(cleanQuery, 'research', { researchMode: mode });
   };
 
   const handleSummarizeUrl = async ({ url, question }) => {
     const cleanUrl = (url || '').trim();
     if (!cleanUrl || isResearchRunning) return;
-    if (responseMode === 'mock') {
-      setResearchError('Website URL fetching requires FastAPI Backend mode.');
+    if (isGuest) {
+      openGuestFeaturePrompt('research');
       return;
     }
 
@@ -2145,15 +1745,6 @@ export default function App() {
   const handleToggleSaveReport = async (report) => {
     if (!report?.id) return;
     const nextSaved = !report.is_saved;
-    if (responseMode === 'mock') {
-      setResearchReports((prev) =>
-        prev.map((r) => (r.id === report.id ? { ...r, is_saved: nextSaved } : r))
-      );
-      if (activeResearchReport?.id === report.id) {
-        setActiveResearchReport((prev) => ({ ...prev, is_saved: nextSaved }));
-      }
-      return;
-    }
     try {
       const updated = await api.updateResearchReport(report.id, { is_saved: nextSaved });
       setResearchReports((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
@@ -2168,11 +1759,6 @@ export default function App() {
 
   const handleDeleteResearchReport = async (reportId) => {
     if (!reportId) return;
-    if (responseMode === 'mock') {
-      setResearchReports((prev) => prev.filter((r) => r.id !== reportId));
-      if (activeResearchReport?.id === reportId) setActiveResearchReport(null);
-      return;
-    }
     try {
       await api.deleteResearchReport(reportId);
       setResearchReports((prev) => prev.filter((r) => r.id !== reportId));
@@ -2185,10 +1771,6 @@ export default function App() {
 
   const handleSaveReportToMemory = async (report) => {
     if (!report?.id) return;
-    if (responseMode === 'mock') {
-      notify('Switch to Backend Mode to save report insights to SQLite Memory', 'error');
-      return;
-    }
     try {
       const created = await api.saveResearchToMemory(report.id, {
         category: 'General Context',
@@ -2237,8 +1819,7 @@ export default function App() {
   const showFullScreenVoice = voice.voiceModeActive && !popoutTarget;
   const showHeroViewport =
     activeView === 'home' || (activeView === 'chat' && !isLoadingHistory && messages.length === 0);
-  const showComposerDock =
-    activeView === 'home' || activeView === 'chat' || activeView === 'research';
+  const showComposerDock = activeView === 'home' || activeView === 'chat';
 
   const renderVoiceExperience = (isPopout) => (
     <Suspense fallback={null}>
@@ -2552,7 +2133,6 @@ export default function App() {
                         isRunning={isResearchRunning}
                         statusText={researchStatusText}
                         errorMessage={researchError}
-                        conversations={conversations}
                         onRunResearch={handleRunResearchPanel}
                         onStopResearch={handleStopResearch}
                         onSummarizeUrl={handleSummarizeUrl}
@@ -2561,10 +2141,6 @@ export default function App() {
                         onDeleteReport={handleDeleteResearchReport}
                         onSaveReportToMemory={handleSaveReportToMemory}
                         onContinueInChat={(promptText) => sendMessage(promptText, 'research')}
-                        onSelectConversation={(convId) => {
-                          setActiveView('chat');
-                          handleSelectConversation(convId);
-                        }}
                       />
                     </Suspense>
                   ) : activeView === 'home' ? (
@@ -2677,6 +2253,19 @@ export default function App() {
                       speedModes={speedModes}
                       selectedSpeedMode={selectedSpeedMode}
                       routedModelMeta={routedModelMeta}
+                      agents={agents}
+                      selectedAgent={selectedAgent}
+                      isGuest={isGuest}
+                      onGuestRestrictedAgent={(feat) => openGuestFeaturePrompt(feat)}
+                      onSelectAgent={(agentId) => {
+                        setSelectedAgent(agentId);
+                        const meta = agentMap[agentId];
+                        if (agentId === 'auto') {
+                          notify('Auto Agent enabled');
+                        } else if (meta) {
+                          notify(`${meta.name} active in main chat`);
+                        }
+                      }}
                       onSelectSpeedMode={(nextMode) => {
                         const cleanMode = VALID_SPEED_MODES.has(nextMode) ? nextMode : 'aura-auto';
                         setSelectedSpeedMode(cleanMode);

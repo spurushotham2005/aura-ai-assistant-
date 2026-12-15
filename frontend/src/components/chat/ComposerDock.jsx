@@ -86,6 +86,11 @@ export function ComposerDock({
   composerInputRef,
   highlightPulse = false,
   chatInputHeight = 54,
+  agents = [],
+  selectedAgent = 'auto',
+  onSelectAgent,
+  isGuest = false,
+  onGuestRestrictedAgent,
   speedModes = [],
   selectedSpeedMode = 'aura-auto',
   onSelectSpeedMode,
@@ -98,10 +103,12 @@ export function ComposerDock({
   const mirrorRef = useRef(null);
   const sendPulseTimerRef = useRef(null);
   const modelWrapRef = useRef(null);
+  const agentWrapRef = useRef(null);
   const popoverRef = useRef(null);
 
   const [isSendingAnim, setIsSendingAnim] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [dictReadyTick, setDictReadyTick] = useState(0);
   const [ignoredWords, setIgnoredWords] = useState(() => new Set());
   const [activePopover, setActivePopover] = useState(null);
@@ -132,10 +139,13 @@ export function ComposerDock({
   }, []);
 
   useEffect(() => {
-    if (!modelMenuOpen && !activePopover) return undefined;
+    if (!modelMenuOpen && !agentMenuOpen && !activePopover) return undefined;
     const handlePointerDown = (e) => {
       if (modelMenuOpen && modelWrapRef.current && !modelWrapRef.current.contains(e.target)) {
         setModelMenuOpen(false);
+      }
+      if (agentMenuOpen && agentWrapRef.current && !agentWrapRef.current.contains(e.target)) {
+        setAgentMenuOpen(false);
       }
       if (
         activePopover &&
@@ -149,6 +159,7 @@ export function ComposerDock({
     const handleEsc = (e) => {
       if (e.key === 'Escape') {
         setModelMenuOpen(false);
+        setAgentMenuOpen(false);
         setActivePopover(null);
       }
     };
@@ -158,7 +169,7 @@ export function ComposerDock({
       document.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [modelMenuOpen, activePopover, textareaRef]);
+  }, [modelMenuOpen, agentMenuOpen, activePopover, textareaRef]);
 
   const spellIssues = useMemo(
     () => analyzeSpellingAndGrammar(input, ignoredWords),
@@ -201,6 +212,26 @@ export function ComposerDock({
   const activeSpeedOption = useMemo(
     () => speedOptions.find((o) => o.id === normalizedMode) || speedOptions[0],
     [speedOptions, normalizedMode]
+  );
+
+  const agentOptions = useMemo(() => {
+    const base = [{ id: 'auto', name: 'Auto Agent', description: 'Automatically routes to the best specialist.' }];
+    for (const item of Array.isArray(agents) ? agents : []) {
+      if (item?.id) {
+        base.push({
+          id: item.id,
+          name: item.name || item.id,
+          description: item.tagline || item.description || '',
+          guestRestricted: item.id === 'research' || item.id === 'document',
+        });
+      }
+    }
+    return base;
+  }, [agents]);
+
+  const activeAgentOption = useMemo(
+    () => agentOptions.find((a) => a.id === selectedAgent) || agentOptions[0],
+    [agentOptions, selectedAgent]
   );
 
   const subtleActiveModelText = useMemo(() => {
@@ -571,7 +602,10 @@ export function ComposerDock({
               <button
                 type="button"
                 className={`unified-model-trigger ${modelMenuOpen ? 'unified-model-trigger--open' : ''}`}
-                onClick={() => setModelMenuOpen((v) => !v)}
+                onClick={() => {
+                  setAgentMenuOpen(false);
+                  setModelMenuOpen((v) => !v);
+                }}
                 aria-haspopup="listbox"
                 aria-expanded={modelMenuOpen}
                 title={`${activeSpeedOption.label} — ${activeSpeedOption.description}`}
@@ -613,6 +647,72 @@ export function ComposerDock({
                 </div>
               )}
             </div>
+
+            {onSelectAgent && agentOptions.length > 1 && (
+              <div ref={agentWrapRef} className="unified-model-selector composer-agent-selector">
+                <button
+                  type="button"
+                  className={`unified-model-trigger composer-agent-trigger ${
+                    agentMenuOpen ? 'unified-model-trigger--open' : ''
+                  }`}
+                  onClick={() => {
+                    setModelMenuOpen(false);
+                    setAgentMenuOpen((v) => !v);
+                  }}
+                  aria-haspopup="listbox"
+                  aria-expanded={agentMenuOpen}
+                  title={`Active AI Agent: ${activeAgentOption.name}`}
+                >
+                  <span className="unified-model-trigger-name">{activeAgentOption.name}</span>
+                  <ChevronDown size={13} />
+                </button>
+
+                {agentMenuOpen && (
+                  <div
+                    className="unified-model-dropdown speed-mode-dropdown glass-panel-elevated fade-up"
+                    role="listbox"
+                    aria-label="AI Agent Selection"
+                  >
+                    <div className="unified-model-list">
+                      {agentOptions.map((agent) => {
+                        const isSelected = agent.id === (selectedAgent || 'auto');
+                        const lockedForGuest = isGuest && agent.guestRestricted;
+                        return (
+                          <button
+                            key={agent.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            className={`unified-model-option speed-mode-option ${
+                              isSelected ? 'unified-model-option--active speed-mode-option--active' : ''
+                            }`}
+                            onClick={() => {
+                              setAgentMenuOpen(false);
+                              if (lockedForGuest) {
+                                onGuestRestrictedAgent?.(
+                                  agent.id === 'document' ? 'documents' : agent.id
+                                );
+                                return;
+                              }
+                              onSelectAgent(agent.id);
+                            }}
+                          >
+                            <span className="unified-model-option-label">
+                              {agent.name}
+                              {lockedForGuest ? ' (Sign in)' : ''}
+                            </span>
+                            {agent.description && (
+                              <span className="unified-model-option-desc">{agent.description}</span>
+                            )}
+                            {isSelected && <Check size={14} className="unified-model-check" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {subtleActiveModelText && (
               <span
