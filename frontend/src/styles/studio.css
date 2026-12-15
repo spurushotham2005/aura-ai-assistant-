@@ -2357,6 +2357,42 @@
   object-fit: contain;
 }
 
+.aura-image-unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px dashed rgba(148, 163, 184, 0.34);
+  background: rgba(15, 23, 42, 0.56);
+  color: rgba(226, 232, 240, 0.85);
+}
+
+.aura-image-unavailable--thumb {
+  padding: 10px 12px;
+  font-size: 0.78rem;
+  gap: 8px;
+}
+
+.aura-image-unavailable-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 180px;
+  font-size: 0.82rem;
+}
+
+.aura-image-unavailable-copy strong {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.aura-image-unavailable-copy span {
+  color: rgba(148, 163, 184, 0.92);
+}
+
 .aura-generated-image-footer {
   display: flex;
   align-items: center;

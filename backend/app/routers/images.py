@@ -19,7 +19,9 @@ from app.routers.deps import (
     get_image_manager,
     get_pollinations_service,
     get_repo,
+    get_storage_manager,
 )
+from app.services.storage import StorageManager
 from app.schemas.image import (
     GeneratedImageMeta,
     ImageGenerateRequest,
@@ -122,20 +124,25 @@ async def fetch_generated_image(
     image_id: str,
     download: bool = Query(default=False),
     current_user: dict[str, Any] = Depends(get_current_user),
-    settings: Settings = Depends(get_app_settings),
     repo: AuraRepository = Depends(get_repo),
+    storage: StorageManager = Depends(get_storage_manager),
 ) -> Response:
-    """Serve or download a user's generated image with strict owner isolation."""
+    """Serve or download a user's generated image with strict owner isolation and persistent storage support."""
     record = await repo.get_generated_image(image_id, user_id=current_user["id"])
-    raw_path = Path(record["storage_path"]).resolve()
-    allowed_root = settings.generated_images_dir.resolve()
+    storage_provider = str(record.get("storage_provider") or "local")
+    storage_path = str(record.get("storage_path") or "")
 
-    if allowed_root not in raw_path.parents or not raw_path.is_file():
-        raise ResourceNotFoundError("Generated image", image_id)
+    data = await storage.get_bytes(storage_path, storage_provider=storage_provider)
+    if not data:
+        raise AuraError(
+            "This generated image is no longer available or has expired from storage.",
+            code="IMAGE_EXPIRED",
+            status_code=404,
+        )
 
-    data = raw_path.read_bytes()
-    ext = raw_path.suffix.lstrip(".") or "png"
+    mime = str(record.get("mime_type") or "image/png")
+    ext = "png" if mime == "image/png" else "webp" if mime == "image/webp" else "jpg"
     headers = {"Cache-Control": "private, max-age=86400"}
     if download:
         headers["Content-Disposition"] = f'attachment; filename="aura-image-{image_id[:8]}.{ext}"'
-    return Response(content=data, media_type=record["mime_type"], headers=headers)
+    return Response(content=data, media_type=mime, headers=headers)

@@ -229,6 +229,7 @@ CREATE TABLE IF NOT EXISTS documents (
     mime_type TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
     storage_path TEXT NOT NULL,
+    storage_provider TEXT NOT NULL DEFAULT 'local',
     extracted_text TEXT NOT NULL,
     char_count INTEGER NOT NULL DEFAULT 0,
     chunk_count INTEGER NOT NULL DEFAULT 0,
@@ -340,6 +341,7 @@ CREATE TABLE IF NOT EXISTS generated_images (
     height INTEGER NOT NULL DEFAULT 1024,
     size_bytes INTEGER NOT NULL DEFAULT 0,
     storage_path TEXT NOT NULL,
+    storage_provider TEXT NOT NULL DEFAULT 'local',
     created_at TEXT NOT NULL
 );
 
@@ -716,6 +718,8 @@ class Database:
         await self._ensure_column("conversations", "summarized_count", "INTEGER NOT NULL DEFAULT 0")
         await self._ensure_column("documents", "chunk_count", "INTEGER NOT NULL DEFAULT 0")
         await self._ensure_column("documents", "summary", "TEXT NOT NULL DEFAULT ''")
+        await self._ensure_column("documents", "storage_provider", "TEXT NOT NULL DEFAULT 'local'")
+        await self._ensure_column("generated_images", "storage_provider", "TEXT NOT NULL DEFAULT 'local'")
         await self._ensure_column("sessions", "refresh_token_hash", "TEXT")
         await self._ensure_column("sessions", "prev_refresh_token_hash", "TEXT")
         await self._ensure_column("sessions", "refresh_expires_at", "TEXT")

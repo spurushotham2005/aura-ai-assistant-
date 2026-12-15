@@ -206,12 +206,16 @@ CREATE TABLE IF NOT EXISTS public.documents (
     mime_type TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
     storage_path TEXT NOT NULL,
+    storage_provider TEXT NOT NULL DEFAULT 'local',
     extracted_text TEXT NOT NULL,
     char_count INTEGER NOT NULL DEFAULT 0,
     chunk_count INTEGER NOT NULL DEFAULT 0,
     summary TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+
+ALTER TABLE public.documents
+    ADD COLUMN IF NOT EXISTS storage_provider TEXT NOT NULL DEFAULT 'local';
 
 CREATE INDEX IF NOT EXISTS idx_documents_user_id ON public.documents(user_id);
 CREATE INDEX IF NOT EXISTS idx_documents_conversation ON public.documents(conversation_id, created_at);
@@ -329,8 +333,12 @@ CREATE TABLE IF NOT EXISTS public.generated_images (
     height INTEGER NOT NULL DEFAULT 1024,
     size_bytes INTEGER NOT NULL DEFAULT 0,
     storage_path TEXT NOT NULL,
+    storage_provider TEXT NOT NULL DEFAULT 'local',
     created_at TEXT NOT NULL
 );
+
+ALTER TABLE public.generated_images
+    ADD COLUMN IF NOT EXISTS storage_provider TEXT NOT NULL DEFAULT 'local';
 
 CREATE INDEX IF NOT EXISTS idx_generated_images_user_created
     ON public.generated_images(user_id, created_at);

@@ -293,6 +293,7 @@ class AuraRepository:
         mime_type: str,
         size_bytes: int,
         storage_path: str,
+        storage_provider: str = "local",
         extracted_text: str,
         chunks: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -306,9 +307,9 @@ class AuraRepository:
             """
             INSERT INTO documents (
                 id, user_id, conversation_id, filename, mime_type, size_bytes,
-                storage_path, extracted_text, char_count, chunk_count, created_at
+                storage_path, storage_provider, extracted_text, char_count, chunk_count, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 doc_id,
@@ -318,6 +319,7 @@ class AuraRepository:
                 mime_type,
                 size_bytes,
                 storage_path,
+                (storage_provider or "local").strip().lower(),
                 extracted_text,
                 char_count,
                 len(chunk_rows),
@@ -926,6 +928,7 @@ class AuraRepository:
         height: int,
         size_bytes: int,
         storage_path: str,
+        storage_provider: str = "local",
     ) -> dict[str, Any]:
         if conversation_id:
             await self.get_conversation(conversation_id, user_id=user_id)
@@ -935,9 +938,9 @@ class AuraRepository:
             """
             INSERT INTO generated_images (
                 id, user_id, conversation_id, prompt, model, mime_type,
-                width, height, size_bytes, storage_path, created_at
+                width, height, size_bytes, storage_path, storage_provider, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 img_id,
@@ -950,6 +953,7 @@ class AuraRepository:
                 int(height),
                 int(size_bytes),
                 storage_path,
+                (storage_provider or "local").strip().lower(),
                 now,
             ),
         )

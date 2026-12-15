@@ -27,6 +27,7 @@ from app.services.provider_router import MultiProviderLLMService
 from app.services.rate_limiter import PersistentAuthRateLimiter
 from app.services.research_orchestrator import ResearchOrchestrator
 from app.services.sarvam_client import SarvamClientService
+from app.services.storage import build_storage_manager
 from app.services.web_extractor import WebContentExtractor
 from app.services.web_search import JinaSearchService
 
@@ -56,9 +57,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sarvam=sarvam_service,
             pollinations=pollinations_service,
         )
+        storage_manager = build_storage_manager(resolved_settings)
         image_manager = ImageGenerationManager(
             settings=resolved_settings,
             pollinations=pollinations_service,
+            storage=storage_manager,
         )
         provider_router = MultiProviderLLMService(
             settings=resolved_settings,
@@ -98,6 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sarvam = sarvam_service
         app.state.pollinations = pollinations_service
         app.state.provider_manager = provider_manager
+        app.state.storage = storage_manager
         app.state.image_manager = image_manager
         app.state.provider_router = provider_router
         app.state.search_service = search_service
@@ -122,6 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await storage_manager.close()
             await pollinations_service.close()
             await sarvam_service.close()
             await groq_service.close()

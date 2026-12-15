@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
+import tempfile
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
-from fastapi.responses import FileResponse
 
 from app.core.config import Settings
 from app.core.exceptions import AuraError
 from app.db.repository import AuraRepository
-from app.routers.deps import get_app_settings, get_current_user, get_repo
+from app.routers.deps import get_app_settings, get_current_user, get_repo, get_storage_manager
 from app.schemas.document import DocumentChunkOut, DocumentDetailOut, DocumentOut
 from app.services.doc_parser import extract_text_from_file, validate_upload
 from app.services.doc_rag import chunk_document
+from app.services.storage import StorageManager
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -36,6 +37,7 @@ async def upload_document(
     current_user: dict = Depends(get_current_user),
     settings: Settings = Depends(get_app_settings),
     repo: AuraRepository = Depends(get_repo),
+    storage: StorageManager = Depends(get_storage_manager),
 ) -> DocumentOut:
     raw_bytes = await file.read(settings.max_upload_bytes + 1)
     safe_name = validate_upload(
@@ -44,19 +46,19 @@ async def upload_document(
         settings.max_upload_bytes,
     )
 
-    settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    disk_path = settings.upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
-    disk_path.write_bytes(raw_bytes)
-
+    ext = Path(safe_name).suffix.lower()
+    tmp_path: Path | None = None
     try:
-        extracted_text = extract_text_from_file(disk_path)
-    except Exception:
-        disk_path.unlink(missing_ok=True)
-        raise
+        with tempfile.NamedTemporaryFile(suffix=ext or ".bin", delete=False) as tmp:
+            tmp.write(raw_bytes)
+            tmp_path = Path(tmp.name)
+        extracted_text = extract_text_from_file(tmp_path)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
     chunks = chunk_document(extracted_text)
     inferred_mime = (file.content_type or "").strip().lower()
-    ext = Path(safe_name).suffix.lower()
     ext_mime_map = {
         ".png": "image/png",
         ".jpg": "image/jpeg",
@@ -68,6 +70,13 @@ async def upload_document(
     elif not inferred_mime:
         inferred_mime = "application/octet-stream"
 
+    object_key = f"documents/{current_user['id']}/{uuid.uuid4().hex}_{safe_name}"
+    storage_provider, stored_path = await storage.put_bytes(
+        object_key,
+        raw_bytes,
+        content_type=inferred_mime,
+    )
+
     try:
         row = await repo.create_document(
             user_id=current_user["id"],
@@ -75,12 +84,13 @@ async def upload_document(
             filename=safe_name,
             mime_type=inferred_mime,
             size_bytes=len(raw_bytes),
-            storage_path=str(disk_path),
+            storage_path=stored_path,
+            storage_provider=storage_provider,
             extracted_text=extracted_text,
             chunks=chunks,
         )
     except Exception:
-        disk_path.unlink(missing_ok=True)
+        await storage.delete_object(stored_path, storage_provider=storage_provider)
         raise
     return DocumentOut(
         id=row["id"],
@@ -132,17 +142,23 @@ async def get_document_file(
     document_id: str,
     current_user: dict = Depends(get_current_user),
     repo: AuraRepository = Depends(get_repo),
-) -> FileResponse:
+    storage: StorageManager = Depends(get_storage_manager),
+) -> Response:
     """Serve stored document or image bytes to its verified owner for inline chat previews."""
     row = await repo.get_document(document_id, user_id=current_user["id"])
-    path = Path(str(row.get("storage_path") or ""))
-    if not path.is_file():
-        raise AuraError("Uploaded file not found.", code="DOCUMENT_FILE_MISSING", status_code=404)
-    return FileResponse(
-        path=path,
+    storage_provider = str(row.get("storage_provider") or "local")
+    storage_path = str(row.get("storage_path") or "")
+    data = await storage.get_bytes(storage_path, storage_provider=storage_provider)
+    if data is None:
+        raise AuraError("Uploaded file not found or expired.", code="DOCUMENT_FILE_MISSING", status_code=404)
+    safe_filename = str(row.get("filename") or "file").replace('"', "_")
+    return Response(
+        content=data,
         media_type=row.get("mime_type") or "application/octet-stream",
-        filename=row.get("filename") or path.name,
-        content_disposition_type="inline",
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_filename}"',
+            "Cache-Control": "private, max-age=3600",
+        },
     )
 
 
@@ -151,9 +167,13 @@ async def delete_document(
     document_id: str,
     current_user: dict = Depends(get_current_user),
     repo: AuraRepository = Depends(get_repo),
+    storage: StorageManager = Depends(get_storage_manager),
 ) -> Response:
     deleted = await repo.delete_document(document_id, user_id=current_user["id"])
     storage_path = deleted.get("storage_path")
     if storage_path:
-        Path(storage_path).unlink(missing_ok=True)
+        await storage.delete_object(
+            str(storage_path),
+            storage_provider=str(deleted.get("storage_provider") or "local"),
+        )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -243,6 +243,9 @@ class Settings(BaseSettings):
         alias="UPLOAD_DIR",
     )
     max_upload_size_mb: int = Field(default=10, alias="MAX_UPLOAD_SIZE_MB")
+    supabase_url: str = Field(default="", alias="SUPABASE_URL")
+    supabase_service_role_key: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")
+    supabase_storage_bucket: str = Field(default="aura-assets", alias="SUPABASE_STORAGE_BUCKET")
     groq_tpm_limit: int = Field(default=8000, alias="GROQ_TPM_LIMIT")
     safe_request_token_budget: int = Field(default=6000, alias="SAFE_REQUEST_TOKEN_BUDGET")
     default_max_completion_tokens: int = Field(default=1200, alias="MAX_COMPLETION_TOKENS")
@@ -339,6 +342,9 @@ class Settings(BaseSettings):
             ("twilio_account_sid", "TWILIO_ACCOUNT_SID"),
             ("twilio_auth_token", "TWILIO_AUTH_TOKEN"),
             ("twilio_phone_number", "TWILIO_PHONE_NUMBER"),
+            ("supabase_url", "SUPABASE_URL"),
+            ("supabase_service_role_key", "SUPABASE_SERVICE_ROLE_KEY"),
+            ("supabase_storage_bucket", "SUPABASE_STORAGE_BUCKET"),
         ):
             cur = _strip_wrapping_quotes(getattr(self, attr, ""))
             if cur.lower() in _PLACEHOLDER_KEYS:
@@ -547,6 +553,12 @@ class Settings(BaseSettings):
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def is_supabase_storage_configured(self) -> bool:
+        url = (self.supabase_url or "").strip().lower()
+        key = (self.supabase_service_role_key or "").strip()
+        return url.startswith("https://") and bool(key) and key.lower() not in _PLACEHOLDER_KEYS
 
 
 @lru_cache(maxsize=1)

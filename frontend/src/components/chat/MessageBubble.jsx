@@ -8,6 +8,7 @@ import {
   Check,
   Copy,
   Download,
+  ImageOff,
   Maximize2,
   RefreshCw,
   Square,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { AgentIcon } from '../agents/AgentIcon';
 import { CitationList } from '../research/CitationList';
+import { buildApiUrl } from '../../services/api';
 import { AuraImageCompletionBurst, AuraImageGenerationCard } from './AuraImageStage';
 
 const SAFE_MARKDOWN_SCHEMA = {
@@ -298,12 +300,21 @@ export function MessageBubble({
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [copiedImage, setCopiedImage] = useState('');
   const [lightboxImage, setLightboxImage] = useState(null);
+  const [failedImages, setFailedImages] = useState({});
   const bubbleRef = useRef(null);
   const copyImgTimerRef = useRef(null);
   const isUser = message.role === 'user';
   const agent = message.agent_id ? agentMap[message.agent_id] : null;
   const latencyMs = message.metadata?.latency_ms;
-  const apiBase = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '');
+
+  const resolveMediaUrl = (rawUrl = '') => {
+    const clean = String(rawUrl || '').trim();
+    if (!clean) return '';
+    if (clean.startsWith('http') || clean.startsWith('blob:') || clean.startsWith('data:')) {
+      return clean;
+    }
+    return buildApiUrl(clean);
+  };
 
   useEffect(
     () => () => {
@@ -410,11 +421,17 @@ export function MessageBubble({
             <div className="user-attachments-grid">
               {userAttachments.map((att, idx) => {
                 const rawUrl = att.previewUrl || att.url || (att.id ? `/api/documents/${att.id}/file` : '');
-                const src =
-                  rawUrl.startsWith('http') || rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')
-                    ? rawUrl
-                    : `${apiBase}${rawUrl}`;
+                const src = resolveMediaUrl(rawUrl);
                 if (!src) return null;
+                const attKey = `att:${att.id || idx}`;
+                if (failedImages[attKey]) {
+                  return (
+                    <div key={att.id || idx} className="aura-image-unavailable aura-image-unavailable--thumb" role="status">
+                      <ImageOff size={15} />
+                      <span>Image unavailable</span>
+                    </div>
+                  );
+                }
                 return (
                   <button
                     key={att.id || idx}
@@ -430,7 +447,13 @@ export function MessageBubble({
                     }
                     title={`View ${att.filename || 'image'}`}
                   >
-                    <img src={src} alt={att.filename || 'Attached image'} />
+                    <img
+                      src={src}
+                      alt={att.filename || 'Attached image'}
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [attKey]: true }))
+                      }
+                    />
                   </button>
                 );
               })}
@@ -549,12 +572,10 @@ export function MessageBubble({
               )}
 
               {generatedImage && (() => {
-                const imgSrc = String(generatedImage.url || '').startsWith('http')
-                  ? generatedImage.url
-                  : `${apiBase}${generatedImage.url || ''}`;
-                const downloadHref = String(generatedImage.download_url || '').startsWith('http')
-                  ? generatedImage.download_url
-                  : `${apiBase}${generatedImage.download_url || `${generatedImage.url || ''}?download=true`}`;
+                const imgSrc = resolveMediaUrl(generatedImage.url || '');
+                const downloadHref = resolveMediaUrl(
+                  generatedImage.download_url || `${generatedImage.url || ''}?download=true`
+                );
                 const ext =
                   generatedImage.mime_type === 'image/png'
                     ? 'png'
@@ -566,115 +587,145 @@ export function MessageBubble({
                   generatedImage.width && generatedImage.height
                     ? `${generatedImage.width}×${generatedImage.height}`
                     : '';
+                const imgKey = `gen:${generatedImage.id || imgSrc}`;
+                const isUnavailable = !imgSrc || Boolean(failedImages[imgKey]);
                 return (
                   <figure
                     className={`aura-generated-image-card ${
-                      justCompletedImage ? 'aura-generated-image-card--revealed' : ''
+                      justCompletedImage && !isUnavailable ? 'aura-generated-image-card--revealed' : ''
                     }`}
                   >
-                    <div
-                      className="aura-generated-image-frame aura-generated-image-frame--interactive"
-                      onClick={() =>
-                        setLightboxImage({
-                          src: imgSrc,
-                          title: generatedImage.prompt || 'Generated Artwork',
-                          dims,
-                          downloadHref,
-                          filename,
-                        })
-                      }
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setLightboxImage({
-                            src: imgSrc,
-                            title: generatedImage.prompt || 'Generated Artwork',
-                            dims,
-                            downloadHref,
-                            filename,
-                          });
-                        }
-                      }}
-                      title="Click to view full screen"
-                    >
-                      <img
-                        src={imgSrc}
-                        alt={generatedImage.prompt || 'Generated artwork'}
-                        loading="lazy"
-                      />
-                      <AuraImageCompletionBurst active={justCompletedImage} />
-                    </div>
-                    <figcaption className="aura-generated-image-footer">
-                      <div className="aura-generated-image-info">
-                        {justCompletedImage && (
-                          <span className="aura-img-success-badge" role="status">
-                            <Check size={12} />
-                            <span>Image generated successfully</span>
-                          </span>
-                        )}
-                        {dims && <span className="aura-generated-image-dims">{dims}</span>}
-                      </div>
-                      <div className="aura-generated-image-actions">
-                        <button
-                          type="button"
-                          className="aura-image-action-btn"
-                          onClick={() =>
-                            setLightboxImage({
-                              src: imgSrc,
-                              title: generatedImage.prompt || 'Generated Artwork',
-                              dims,
-                              downloadHref,
-                              filename,
-                            })
-                          }
-                          aria-label="View full screen"
-                          title="Full Screen"
-                        >
-                          <Maximize2 size={13} />
-                          <span>Full Screen</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="aura-image-action-btn"
-                          onClick={() => copyGeneratedImage(imgSrc)}
-                          aria-label="Copy generated image"
-                          title="Copy image (or link fallback)"
-                        >
-                          {copiedImage ? <Check size={13} /> : <Copy size={13} />}
+                    {isUnavailable ? (
+                      <div className="aura-image-unavailable" role="status">
+                        <ImageOff size={22} />
+                        <div className="aura-image-unavailable-copy">
+                          <strong>Image unavailable or expired</strong>
                           <span>
-                            {copiedImage === 'image'
-                              ? 'Copied!'
-                              : copiedImage === 'link'
-                              ? 'Link Copied'
-                              : 'Copy'}
+                            This image could not be retrieved from storage. You can regenerate it from the prompt below.
                           </span>
-                        </button>
+                        </div>
                         {onRegenerateImage && generatedImage.prompt && (
                           <button
                             type="button"
                             className="aura-image-action-btn"
                             disabled={isStreaming}
                             onClick={() => onRegenerateImage(generatedImage.prompt)}
-                            aria-label="Regenerate image"
-                            title="Regenerate image"
                           >
                             <RefreshCw size={13} />
                             <span>Regenerate</span>
                           </button>
                         )}
-                        <a
-                          className="aura-image-download-btn"
-                          href={downloadHref}
-                          download={filename}
-                          aria-label="Download generated image"
-                        >
-                          <Download size={13} />
-                          <span>Download</span>
-                        </a>
                       </div>
-                    </figcaption>
+                    ) : (
+                      <div
+                        className="aura-generated-image-frame aura-generated-image-frame--interactive"
+                        onClick={() =>
+                          setLightboxImage({
+                            src: imgSrc,
+                            title: generatedImage.prompt || 'Generated Artwork',
+                            dims,
+                            downloadHref,
+                            filename,
+                          })
+                        }
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setLightboxImage({
+                              src: imgSrc,
+                              title: generatedImage.prompt || 'Generated Artwork',
+                              dims,
+                              downloadHref,
+                              filename,
+                            });
+                          }
+                        }}
+                        title="Click to view full screen"
+                      >
+                        <img
+                          src={imgSrc}
+                          alt={generatedImage.prompt || 'Generated artwork'}
+                          loading="lazy"
+                          onError={() =>
+                            setFailedImages((prev) => ({ ...prev, [imgKey]: true }))
+                          }
+                        />
+                        <AuraImageCompletionBurst active={justCompletedImage} />
+                      </div>
+                    )}
+                    {!isUnavailable && (
+                      <figcaption className="aura-generated-image-footer">
+                        <div className="aura-generated-image-info">
+                          {justCompletedImage && (
+                            <span className="aura-img-success-badge" role="status">
+                              <Check size={12} />
+                              <span>Image generated successfully</span>
+                            </span>
+                          )}
+                          {dims && <span className="aura-generated-image-dims">{dims}</span>}
+                        </div>
+                        <div className="aura-generated-image-actions">
+                          <button
+                            type="button"
+                            className="aura-image-action-btn"
+                            onClick={() =>
+                              setLightboxImage({
+                                src: imgSrc,
+                                title: generatedImage.prompt || 'Generated Artwork',
+                                dims,
+                                downloadHref,
+                                filename,
+                              })
+                            }
+                            aria-label="View full screen"
+                            title="Full Screen"
+                          >
+                            <Maximize2 size={13} />
+                            <span>Full Screen</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="aura-image-action-btn"
+                            onClick={() => copyGeneratedImage(imgSrc)}
+                            aria-label="Copy generated image"
+                            title="Copy image (or link fallback)"
+                          >
+                            {copiedImage ? <Check size={13} /> : <Copy size={13} />}
+                            <span>
+                              {copiedImage === 'image'
+                                ? 'Copied!'
+                                : copiedImage === 'link'
+                                ? 'Link Copied'
+                                : 'Copy'}
+                            </span>
+                          </button>
+                          {onRegenerateImage && generatedImage.prompt && (
+                            <button
+                              type="button"
+                              className="aura-image-action-btn"
+                              disabled={isStreaming}
+                              onClick={() => onRegenerateImage(generatedImage.prompt)}
+                              aria-label="Regenerate image"
+                              title="Regenerate image"
+                            >
+                              <RefreshCw size={13} />
+                              <span>Regenerate</span>
+                            </button>
+                          )}
+                          <a
+                            className="aura-image-download-btn"
+                            href={downloadHref}
+                            download={filename}
+                            aria-label="Download generated image"
+                          >
+                            <Download size={13} />
+                            <span>Download</span>
+                          </a>
+                        </div>
+                      </figcaption>
+                    )}
                   </figure>
                 );
               })()}

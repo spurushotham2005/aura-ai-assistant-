@@ -29,6 +29,7 @@ from app.services.rate_limiter import PersistentAuthRateLimiter
 from app.services.research_orchestrator import ResearchOrchestrator
 from app.services.sarvam_client import SarvamClientService
 from app.services.security import hash_token, resolve_client_ip, verify_voice_ws_ticket
+from app.services.storage import StorageManager
 from app.services.web_extractor import WebContentExtractor
 from app.services.web_search import JinaSearchService
 
@@ -159,6 +160,10 @@ def get_sarvam_service(request: Request) -> SarvamClientService:
 
 def get_pollinations_service(request: Request) -> PollinationsClientService:
     return request.app.state.pollinations
+
+
+def get_storage_manager(request: Request) -> StorageManager:
+    return request.app.state.storage
 
 
 def get_provider_manager(request: Request) -> AIProviderManager:

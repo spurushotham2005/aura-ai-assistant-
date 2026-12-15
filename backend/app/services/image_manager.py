@@ -15,6 +15,7 @@ from app.core.exceptions import AuraError, sanitize_error_message
 from app.db.auth_repository import AuthRepository
 from app.db.repository import AuraRepository
 from app.services.pollinations_client import PollinationsClientService
+from app.services.storage import StorageManager, build_storage_manager
 
 _PROGRESS_STAGES: tuple[tuple[int, str], ...] = (
     (12, "Understanding your prompt."),
@@ -42,9 +43,11 @@ class ImageGenerationManager:
         *,
         settings: Settings,
         pollinations: PollinationsClientService,
+        storage: StorageManager | None = None,
     ) -> None:
         self.settings = settings
         self.pollinations = pollinations
+        self.storage = storage or build_storage_manager(settings)
 
     async def pick_best_model(
         self,
@@ -109,21 +112,15 @@ class ImageGenerationManager:
             mime = str(doc.get("mime_type") or "").lower()
             if not mime.startswith("image/"):
                 continue
-            path = Path(str(doc.get("storage_path") or ""))
-            if not path.is_file():
+            storage_path = str(doc.get("storage_path") or "")
+            storage_provider = str(doc.get("storage_provider") or "local")
+            raw_bytes = await self.storage.get_bytes(storage_path, storage_provider=storage_provider)
+            if not raw_bytes:
                 raise AuraError(
                     f"Attached image '{doc.get('filename') or 'image'}' could not be loaded from storage. Please re-attach it.",
                     code="IMAGE_FILE_MISSING",
                     status_code=404,
                 )
-            try:
-                raw_bytes = path.read_bytes()
-            except OSError as exc:
-                raise AuraError(
-                    f"Unable to read attached image '{doc.get('filename') or 'image'}': {exc}",
-                    code="IMAGE_READ_ERROR",
-                    status_code=422,
-                ) from exc
             found.append(
                 {
                     "id": doc["id"],
@@ -152,11 +149,14 @@ class ImageGenerationManager:
         for doc in attached_docs or []:
             mime = str(doc.get("mime_type") or "").lower()
             if mime.startswith("image/"):
-                path = Path(str(doc.get("storage_path") or ""))
-                if path.is_file():
+                raw_bytes = await self.storage.get_bytes(
+                    str(doc.get("storage_path") or ""),
+                    storage_provider=str(doc.get("storage_provider") or "local"),
+                )
+                if raw_bytes:
                     return {
                         "source_type": "uploaded",
-                        "bytes": path.read_bytes(),
+                        "bytes": raw_bytes,
                         "mime_type": mime,
                         "prompt": doc.get("filename") or "uploaded image",
                     }
@@ -168,11 +168,14 @@ class ImageGenerationManager:
                 if isinstance(gen, dict) and gen.get("id"):
                     try:
                         rec = await repo.get_generated_image(str(gen["id"]), user_id=user_id)
-                        p = Path(str(rec.get("storage_path") or ""))
-                        if p.is_file():
+                        img_bytes = await self.storage.get_bytes(
+                            str(rec.get("storage_path") or ""),
+                            storage_provider=str(rec.get("storage_provider") or "local"),
+                        )
+                        if img_bytes:
                             return {
                                 "source_type": "generated",
-                                "bytes": p.read_bytes(),
+                                "bytes": img_bytes,
                                 "mime_type": str(rec.get("mime_type") or "image/jpeg"),
                                 "prompt": str(rec.get("prompt") or ""),
                                 "width": int(rec.get("width") or 1024),
@@ -286,11 +289,21 @@ class ImageGenerationManager:
                 pass
             raise
 
+        raw_bytes = result.get("bytes") or b""
+        if len(raw_bytes) < 64:
+            raise AuraError(
+                "Image provider returned an empty or invalid image payload.",
+                code="INVALID_IMAGE_BYTES",
+                status_code=502,
+            )
+
         img_id = str(uuid.uuid4())
-        user_dir = (self.settings.generated_images_dir / user_id).resolve()
-        user_dir.mkdir(parents=True, exist_ok=True)
-        disk_path = (user_dir / f"{img_id}.{result['ext']}").resolve()
-        disk_path.write_bytes(result["bytes"])
+        object_key = f"generated_images/{user_id}/{img_id}.{result['ext']}"
+        storage_provider, stored_path = await self.storage.put_bytes(
+            object_key,
+            raw_bytes,
+            content_type=result["mime_type"],
+        )
 
         try:
             saved_img = await repo.create_generated_image(
@@ -302,11 +315,12 @@ class ImageGenerationManager:
                 mime_type=result["mime_type"],
                 width=result["width"],
                 height=result["height"],
-                size_bytes=len(result["bytes"]),
-                storage_path=str(disk_path),
+                size_bytes=len(raw_bytes),
+                storage_path=stored_path,
+                storage_provider=storage_provider,
             )
         except Exception:
-            disk_path.unlink(missing_ok=True)
+            await self.storage.delete_object(stored_path, storage_provider=storage_provider)
             raise
 
         user_meta: dict[str, Any] = {
