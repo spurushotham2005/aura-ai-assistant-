@@ -923,13 +923,13 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [authSession.authenticated, search, responseMode]);
 
-  // Escape closes dialogs, slide-out sidebar & settings
+  // Escape closes dialogs, mobile drawer & settings
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'Escape') {
         setConfirmState(null);
         setSettingsOpen(false);
-        setSidebarOpen(false);
+        setMobileDrawerOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);

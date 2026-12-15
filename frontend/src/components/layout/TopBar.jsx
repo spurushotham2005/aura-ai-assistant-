@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  CheckCircle2,
-  ChevronDown,
   LogOut,
   Menu,
   PanelLeftClose,
@@ -12,6 +10,7 @@ import {
 } from 'lucide-react';
 import { AgentIcon } from '../agents/AgentIcon';
 import { WorkspaceSwitcher } from '../auth/WorkspaceSwitcher';
+import { UserAvatar, UserIdentityBadge } from '../common/UserAvatar';
 
 export function TopBar({
   sidebarCollapsed = false,
@@ -105,13 +104,6 @@ export function TopBar({
           accent_color: 'var(--accent-sky)',
         };
 
-  const initials = (currentUser?.full_name || 'A')
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0].toUpperCase())
-    .join('');
-
   const dropdownPortal =
     menuOpen && currentUser && menuPos
       ? createPortal(
@@ -123,30 +115,13 @@ export function TopBar({
             aria-label="Profile menu"
           >
             <div className="topbar-dropdown-head">
-              <div className="topbar-dropdown-identity">
-                {currentUser.avatar_url ? (
-                  <img
-                    src={currentUser.avatar_url}
-                    alt={currentUser.full_name}
-                    className="topbar-dropdown-avatar"
-                  />
-                ) : (
-                  <span className="topbar-dropdown-avatar-badge">{initials}</span>
-                )}
-                <div className="topbar-dropdown-meta">
-                  <strong>{currentUser.full_name}</strong>
-                  <span>{currentUser.email || currentUser.full_name}</span>
-                </div>
-              </div>
-              <div className="topbar-dropdown-badges">
-                <span className="profile-role-badge">{currentUser.role}</span>
-                {currentUser.email_verified && (
-                  <span className="topbar-verified-chip">
-                    <CheckCircle2 size={11} />
-                    <span>Verified</span>
-                  </span>
-                )}
-              </div>
+              <UserIdentityBadge
+                user={currentUser}
+                isGuest={false}
+                avatarSize={36}
+                showRole
+                showVerified
+              />
             </div>
 
             <button
@@ -252,23 +227,20 @@ export function TopBar({
             <button
               ref={triggerRef}
               type="button"
-              className="glass-pill topbar-profile-trigger"
+              className="topbar-profile-trigger topbar-profile-trigger--avatar-only"
               onClick={() => setMenuOpen((v) => !v)}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               aria-label="Account menu"
+              title="Account menu"
             >
-              {currentUser.avatar_url ? (
-                <img
-                  src={currentUser.avatar_url}
-                  alt={currentUser.full_name}
-                  className="topbar-avatar-mini"
-                />
-              ) : (
-                <span className="topbar-avatar-badge">{initials}</span>
-              )}
-              <span className="hide-sm">{(currentUser.full_name || 'Account').split(' ')[0]}</span>
-              <ChevronDown size={13} />
+              <UserAvatar
+                user={currentUser}
+                isGuest={false}
+                size={30}
+                imgClassName="topbar-avatar-mini"
+                fallbackClassName="topbar-avatar-badge"
+              />
             </button>
           </div>
         ) : isGuest ? (

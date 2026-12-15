@@ -25,8 +25,9 @@ import {
   X,
 } from 'lucide-react';
 import { AuraLogoMark } from '../common/AuraLogo';
+import { UserAvatar } from '../common/UserAvatar';
 import { AgentIcon } from '../agents/AgentIcon';
-import { extractRecentResearchSessions, getSpatialAgentCopy } from '../../services/spatialData';
+import { getSpatialAgentCopy } from '../../services/spatialData';
 import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
@@ -150,9 +151,7 @@ export function Sidebar({
     }
   };
 
-  const recentConversations = conversations.slice(0, 3);
   const recentDocuments = documents.slice(0, 2);
-  const researchSessions = extractRecentResearchSessions(conversations);
   const savedResearchCount = researchReports.filter((r) => r.is_saved).length;
   const recentResearchList = researchReports.slice(0, 2);
   const latestMemory = memories[0]?.content || '';
@@ -163,13 +162,6 @@ export function Sidebar({
         backendStatus?.sarvamConfigured ||
         backendStatus?.pollinationsConfigured
     );
-
-  const initials = (currentUser?.full_name || 'A')
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0].toUpperCase())
-    .join('');
 
   const startRename = (conv) => {
     setRenamingId(conv.id);
@@ -290,6 +282,7 @@ export function Sidebar({
               onClick={() => {
                 onChangeView('chat');
                 setHistoryOpen(true);
+                closeIfMobile();
               }}
             >
               <MessageSquare size={15} />
@@ -624,9 +617,11 @@ export function Sidebar({
                 type="button"
                 className="copy-code-btn"
                 onClick={() => {
-                  onChangeView('library');
+                  onChangeView('chat');
+                  setHistoryOpen(true);
                   closeIfMobile();
                 }}
+                title="View all Chat History"
               >
                 <span>View All</span>
                 <ArrowUpRight size={11} />
@@ -635,35 +630,6 @@ export function Sidebar({
 
             {activityOpen && (
               <div className="sidebar-activity-box">
-                <div className="spatial-activity-block">
-                  <div className="spatial-activity-label">
-                    <MessageSquare size={11} />
-                    <span>Conversations ({conversations.length})</span>
-                  </div>
-                  {recentConversations.length === 0 ? (
-                    <div className="spatial-activity-empty">No recent conversations.</div>
-                  ) : (
-                    recentConversations.map((conv) => (
-                      <button
-                        key={conv.id}
-                        type="button"
-                        className="spatial-activity-row"
-                        onClick={() => {
-                          onChangeView('chat');
-                          onSelect(conv.id);
-                          closeIfMobile();
-                        }}
-                      >
-                        <span className="spatial-activity-row-title">{conv.title}</span>
-                        <span className="spatial-activity-row-meta">
-                          {formatRelativeTime(conv.updated_at || conv.created_at) ||
-                            `${conv.message_count ?? 0}m`}
-                        </span>
-                      </button>
-                    ))
-                  )}
-                </div>
-
                 <div className="spatial-activity-block">
                   <div className="spatial-activity-label">
                     <FileText size={11} />
@@ -695,7 +661,7 @@ export function Sidebar({
                   <div className="spatial-activity-label">
                     <Compass size={11} />
                     <span>
-                      Research ({researchReports.length || researchSessions.length})
+                      Research Reports ({researchReports.length})
                       {savedResearchCount > 0 ? ` • ${savedResearchCount} saved` : ''}
                     </span>
                   </div>
@@ -736,26 +702,9 @@ export function Sidebar({
                         </span>
                       </button>
                     ))
-                  ) : researchSessions.length > 0 ? (
-                    <button
-                      type="button"
-                      className="spatial-activity-row"
-                      onClick={() => {
-                        onChangeView('chat');
-                        onSelect(researchSessions[0].id);
-                        closeIfMobile();
-                      }}
-                    >
-                      <span className="spatial-activity-row-title">
-                        {researchSessions[0].title}
-                      </span>
-                      <span className="spatial-activity-row-meta">
-                        {formatRelativeTime(
-                          researchSessions[0].updated_at || researchSessions[0].created_at
-                        ) || 'Open'}
-                      </span>
-                    </button>
-                  ) : null}
+                  ) : (
+                    <div className="spatial-activity-empty">No saved research reports yet.</div>
+                  )}
                 </div>
               </div>
             )}
@@ -802,11 +751,13 @@ export function Sidebar({
             title="Account & Profile Settings"
           >
             <span className="sidebar-user-avatar">
-              {currentUser?.avatar_url ? (
-                <img src={currentUser.avatar_url} alt={currentUser.full_name} />
-              ) : (
-                <span>{initials}</span>
-              )}
+              <UserAvatar
+                user={currentUser}
+                isGuest={isGuest}
+                size={32}
+                imgClassName="sidebar-user-avatar-img"
+                fallbackClassName="sidebar-user-avatar-initials"
+              />
             </span>
             <span className="sidebar-user-meta">
               <strong>{isGuest ? 'Guest Visitor' : currentUser?.full_name || 'AURA User'}</strong>

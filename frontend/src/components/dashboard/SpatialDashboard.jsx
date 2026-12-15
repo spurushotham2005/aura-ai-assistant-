@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mic, Sparkles } from 'lucide-react';
+import { Mic } from 'lucide-react';
 import { AuraEmblem } from '../common/AuraLogo';
 
 const STUDIO_QUICK_CHIPS = [
@@ -53,7 +53,6 @@ export function SpatialDashboard({
             className="spatial-prompt-cta spatial-prompt-cta--musicwave"
             onClick={onPromptCtaClick}
           >
-            <Sparkles size={15} />
             <span>What would you like to do today?</span>
           </button>
 
@@ -83,7 +82,6 @@ export function SpatialDashboard({
                 }
               }}
             >
-              <Sparkles size={12} style={{ color: 'var(--accent-sky)' }} />
               <span>{item.label}</span>
             </button>
           ))}

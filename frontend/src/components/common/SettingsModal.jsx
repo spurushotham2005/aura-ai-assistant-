@@ -1,36 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
-  CheckCircle2,
-  Clock,
   KeyRound,
   LogOut,
-  Mail,
   Mic,
-  MonitorSmartphone,
   RefreshCw,
   Save,
   Shield,
   ShieldCheck,
   Sliders,
   Sparkles,
-  Trash2,
   User,
   Volume2,
   X,
 } from 'lucide-react';
 import { api } from '../../services/api';
+import { UserIdentityBadge } from './UserAvatar';
 import { VoiceSettingsPanel } from './VoiceSettingsPanel';
-
-function formatDateSafe(value) {
-  if (!value) return 'Recently';
-  try {
-    const dt = new Date(value);
-    return Number.isNaN(dt.getTime()) ? 'Recently' : dt.toLocaleString();
-  } catch {
-    return 'Recently';
-  }
-}
 
 export function SettingsModal({
   isOpen,
@@ -68,7 +54,6 @@ export function SettingsModal({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [savingPw, setSavingPw] = useState(false);
-  const [revokingId, setRevokingId] = useState(null);
 
   useEffect(() => {
     if (isOpen && initialTab) {
@@ -122,8 +107,6 @@ export function SettingsModal({
 
   const identities = profileDetail?.identities || [];
   const googleConnected = identities.some((idn) => idn.provider === 'google');
-  const activeSessions = profileDetail?.active_sessions || [];
-  const loginHistory = profileDetail?.login_history || [];
 
   const handleSaveName = async (e) => {
     e.preventDefault();
@@ -159,43 +142,10 @@ export function SettingsModal({
     }
   };
 
-  const handleRevokeSession = async (sessionId, isCurrent) => {
-    setRevokingId(sessionId);
-    try {
-      await api.auth.revokeSession(sessionId);
-      if (isCurrent) {
-        onRequestLogout?.({ skipConfirm: true });
-      } else {
-        onNotify?.('Session revoked');
-        loadAccountDetails();
-      }
-    } catch (err) {
-      onNotify?.(err.message || 'Could not revoke session', 'error');
-    } finally {
-      setRevokingId(null);
-    }
-  };
-
-  const handleLogoutAll = async () => {
-    try {
-      await api.auth.logoutAll();
-      onRequestLogout?.({ skipConfirm: true });
-    } catch (err) {
-      onNotify?.(err.message || 'Could not revoke all sessions', 'error');
-    }
-  };
-
   const primaryLabel = primaryModelInfo?.label || 'GPT-OSS 120B';
   const primaryProviderName = primaryModelInfo?.provider_name || 'Groq';
   const primaryPurpose =
     primaryModelInfo?.purpose || 'General conversation, reasoning, coding and research.';
-
-  const initials = (currentUser?.full_name || 'A')
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0].toUpperCase())
-    .join('');
 
   return (
     <div
@@ -261,30 +211,14 @@ export function SettingsModal({
         {activeTab === 'account' && (
           <div className="settings-section" role="tabpanel" aria-label="Account">
             <div className="settings-account-hero">
-              <div className="settings-avatar-wrap">
-                {currentUser?.avatar_url ? (
-                  <img
-                    src={currentUser.avatar_url}
-                    alt={currentUser.full_name}
-                    className="settings-avatar-img"
-                  />
-                ) : (
-                  <span className="settings-avatar-monogram">{initials}</span>
-                )}
-              </div>
-              <div className="settings-account-meta">
-                <div className="settings-account-title-row">
-                  <strong>{currentUser?.full_name || 'AURA User'}</strong>
-                  <span className="profile-role-badge">{currentUser?.role || 'USER'}</span>
-                </div>
-                <div className="settings-account-chips">
-                  <span className="settings-meta-chip">
-                    <Mail size={12} />
-                    <span>{currentUser?.email || 'No email linked'}</span>
-                    {currentUser?.email_verified && <CheckCircle2 size={12} color="#34d399" />}
-                  </span>
-                </div>
-              </div>
+              <UserIdentityBadge
+                user={currentUser}
+                isGuest={false}
+                avatarSize={52}
+                subtitle={currentUser?.email || 'No email linked'}
+                showRole
+                showVerified
+              />
             </div>
 
             <form onSubmit={handleSaveName} className="settings-inline-form">
@@ -333,37 +267,6 @@ export function SettingsModal({
                 <KeyRound size={13} />
                 <span>Change Password</span>
               </button>
-            </div>
-
-            <div className="settings-sessions-box">
-              <div className="settings-sessions-head">
-                <div className="settings-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <MonitorSmartphone size={14} style={{ color: 'var(--accent-cyan)' }} />
-                  <span>Manage Sessions ({activeSessions.length})</span>
-                </div>
-                <button type="button" className="glass-pill" onClick={handleLogoutAll}>
-                  <span>Revoke All</span>
-                </button>
-              </div>
-              {activeSessions.map((sess) => (
-                <div key={sess.id} className="settings-session-row">
-                  <div className="settings-session-info">
-                    <strong>{sess.is_current ? 'Current Browser Session' : 'Active Session'}</strong>
-                    <span className="settings-hint">
-                      IP: {sess.ip_address || 'Unknown'} · Last active {formatDateSafe(sess.last_seen_at)}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="icon-btn icon-btn--xs"
-                    disabled={revokingId === sess.id}
-                    onClick={() => handleRevokeSession(sess.id, sess.is_current)}
-                    title={sess.is_current ? 'Revoke & Sign Out' : 'Revoke session'}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-              ))}
             </div>
 
             <div className="settings-signout-bar">
@@ -432,48 +335,13 @@ export function SettingsModal({
                 </label>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                <button type="button" className="btn-danger-glass" onClick={handleLogoutAll}>
-                  <LogOut size={13} />
-                  <span>Revoke All Sessions</span>
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10 }}>
                 <button type="submit" className="btn-cyan" disabled={savingPw}>
                   <Shield size={14} />
                   <span>{savingPw ? 'Updating...' : 'Update Password'}</span>
                 </button>
               </div>
             </form>
-
-            <div className="settings-subsection">
-              <div className="drawer-title" style={{ fontSize: '0.86rem' }}>
-                <Clock size={14} style={{ color: 'var(--accent-sky)' }} />
-                <span>Recent Sign-In Activity</span>
-              </div>
-              {loginHistory.length === 0 ? (
-                <p className="settings-hint">No recent sign-in records found.</p>
-              ) : (
-                <div className="profile-history-list">
-                  {loginHistory.slice(0, 6).map((item) => (
-                    <div key={item.id} className="profile-history-row">
-                      <div>
-                        <strong>{item.auth_method}</strong>
-                        <span className="settings-hint" style={{ marginLeft: 8 }}>
-                          {item.identifier}
-                        </span>
-                      </div>
-                      <div className="profile-history-right">
-                        <span className={item.success ? 'badge-active' : 'prod-tag prod-tag--high'}>
-                          {item.success ? 'Success' : 'Blocked'}
-                        </span>
-                        <span className="settings-hint">
-                          {formatDateSafe(item.created_at)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
         )}
 
