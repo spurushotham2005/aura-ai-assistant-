@@ -348,7 +348,7 @@ export function AuraImageGenerationCard({
 
             <div className="aura-ie-logo-float">
               <img
-                src="/assets/images/aura-logo.png"
+                src="/assets/images/aura-logo.webp"
                 alt="AURA AI"
                 width={76}
                 height={76}
@@ -424,7 +424,7 @@ export function AuraImageCompletionBurst({ active = false }) {
       <AuraImageParticles mode="completing" reducedMotion={false} />
       <div className="aura-ie-complete-ring" />
       <img
-        src="/assets/images/aura-logo.png"
+        src="/assets/images/aura-logo.webp"
         alt=""
         width={52}
         height={52}

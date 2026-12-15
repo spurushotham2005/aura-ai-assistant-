@@ -11,7 +11,7 @@ export function AuraEmblem({
 }) {
   return (
     <img
-      src="/assets/images/aura-logo.png"
+      src="/assets/images/aura-logo.webp"
       alt="AURA AI logo"
       width={size}
       height={size}

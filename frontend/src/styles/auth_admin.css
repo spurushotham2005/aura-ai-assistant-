@@ -30,7 +30,7 @@
       rgba(4, 9, 15, 0.28) 46%,
       rgba(4, 9, 15, 0.64) 100%
     ),
-    url('/assets/images/aura-sign-in-background.png');
+    url('/assets/images/aura-sign-in-background.webp');
   background-position: left center;
   background-size: cover;
   background-repeat: no-repeat;
@@ -51,7 +51,7 @@
         rgba(4, 9, 15, 0.58) 0%,
         rgba(4, 9, 15, 0.78) 100%
       ),
-      url('/assets/images/aura-sign-in-background.png');
+      url('/assets/images/aura-sign-in-background.webp');
     background-position: 28% center;
   }
 }

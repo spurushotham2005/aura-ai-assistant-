@@ -70,3 +70,10 @@ services:
         sync: false
       - key: EMAIL_FROM
         value: "AURA AI <noreply@your-domain.com>"
+      # Persistent Object Storage (Supabase Storage REST API; optional in dev, recommended on Render)
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: "aura-assets"
