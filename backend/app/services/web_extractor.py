@@ -122,6 +122,8 @@ class WebContentExtractor:
         *,
         max_bytes: int = 1_500_000,
         max_redirects: int = 4,
+        timeout_seconds: float | None = None,
+        max_retries: int = 1,
     ) -> dict[str, Any]:
         """Validate target URL against SSRF rules, then read clean content via Jina Reader API."""
         validate_url_syntax(url)
@@ -132,6 +134,12 @@ class WebContentExtractor:
             )
 
         validated_url = await validate_public_url(url, resolver=self._dns_resolver)
+        effective_timeout = max(
+            3.0,
+            float(timeout_seconds)
+            if timeout_seconds is not None and timeout_seconds > 0
+            else float(self.settings.web_fetch_timeout_seconds),
+        )
 
         try:
             payload = await post_jina_json(
@@ -139,10 +147,11 @@ class WebContentExtractor:
                 payload={"url": validated_url},
                 settings=self.settings,
                 transport=self._transport,
-                max_retries=1,
+                max_retries=max(0, int(max_retries)),
+                timeout_seconds=effective_timeout,
                 extra_headers={
                     "X-Retain-Images": "none",
-                    "X-Timeout": str(max(5, int(self.settings.web_fetch_timeout_seconds))),
+                    "X-Timeout": str(max(4, int(effective_timeout))),
                 },
             )
         except SearchUpstreamError as exc:

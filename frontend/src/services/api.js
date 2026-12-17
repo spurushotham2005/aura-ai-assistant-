@@ -56,17 +56,89 @@ export function setUnauthorizedHandler(fn) {
   unauthorizedHandler = typeof fn === 'function' ? fn : null;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 45000;
+const REFRESH_TIMEOUT_MS = 20000;
+const SAFE_RETRY_DELAY_MS = 1200;
+const RETRYABLE_GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+function createApiError(message, { status = 0, code = '', details = {} } = {}) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  err.details = details;
+  return err;
+}
+
+function isHtmlBody(text = '') {
+  const sample = String(text || '').trim().slice(0, 240).toLowerCase();
+  return sample.startsWith('<!doctype') || sample.startsWith('<html') || sample.includes('<body');
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
+  const externalSignal = options.signal;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw createApiError(
+        'The AURA server took too long to respond (it may be waking up). Please wait a few seconds and try again.',
+        { status: 504, code: 'REQUEST_TIMEOUT' }
+      );
+    }
+    if (err?.name === 'AbortError') {
+      throw err;
+    }
+    throw createApiError(
+      'Unable to reach the AURA server right now. It may be waking up from sleep, or your network connection was interrupted. Please try again in a few seconds.',
+      { status: 0, code: 'NETWORK_ERROR' }
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 async function performSingleFlightRefresh() {
   if (refreshInFlightPromise) {
     return refreshInFlightPromise;
   }
   refreshInFlightPromise = (async () => {
     try {
-      const res = await fetch(buildApiUrl('/api/auth/refresh'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-      });
+      const res = await fetchWithTimeout(
+        buildApiUrl('/api/auth/refresh'),
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+        },
+        REFRESH_TIMEOUT_MS
+      );
       if (!res.ok) return false;
       const data = await res.json().catch(() => null);
       if (data?.csrf_token) {
@@ -83,8 +155,14 @@ async function performSingleFlightRefresh() {
 }
 
 async function request(path, options = {}) {
-  const { _retriedAfterRefresh = false, ...fetchOptions } = options;
+  const {
+    _retriedAfterRefresh = false,
+    _retriedTransient = false,
+    timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    ...fetchOptions
+  } = options;
   const method = (fetchOptions.method || 'GET').toUpperCase();
+  const isSafeRetryMethod = method === 'GET' || method === 'HEAD';
   const headers = { ...(fetchOptions.headers || {}) };
   if (!(fetchOptions.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
@@ -96,11 +174,33 @@ async function request(path, options = {}) {
     }
   }
 
-  const res = await fetch(buildApiUrl(path), {
-    ...fetchOptions,
-    credentials: 'include',
-    headers,
-  });
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      buildApiUrl(path),
+      {
+        ...fetchOptions,
+        credentials: 'include',
+        headers,
+      },
+      timeoutMs
+    );
+  } catch (err) {
+    if (isSafeRetryMethod && !_retriedTransient && err?.code === 'NETWORK_ERROR') {
+      await delay(SAFE_RETRY_DELAY_MS);
+      return request(path, { ...options, _retriedTransient: true });
+    }
+    throw err;
+  }
+
+  if (
+    isSafeRetryMethod &&
+    !_retriedTransient &&
+    RETRYABLE_GATEWAY_STATUSES.has(res.status)
+  ) {
+    await delay(SAFE_RETRY_DELAY_MS);
+    return request(path, { ...options, _retriedTransient: true });
+  }
 
   if (res.status === 204) {
     return null;
@@ -135,16 +235,21 @@ async function request(path, options = {}) {
   }
 
   if (!res.ok) {
-    const message =
+    let message =
       payload?.error?.message ||
       payload?.detail ||
-      (typeof payload === 'string' && payload) ||
-      `Request failed (${res.status})`;
-    const err = new Error(message);
-    err.status = res.status;
-    err.code = payload?.error?.code || '';
-    err.details = payload?.error?.details || {};
-    throw err;
+      (typeof payload === 'string' && !isHtmlBody(payload) && payload.trim()) ||
+      '';
+    if (!message && RETRYABLE_GATEWAY_STATUSES.has(res.status)) {
+      message = `The AURA server is temporarily unavailable or waking up (HTTP ${res.status}). Please try again in a few seconds.`;
+    } else if (!message) {
+      message = `Request failed (${res.status})`;
+    }
+    throw createApiError(message, {
+      status: res.status,
+      code: payload?.error?.code || (RETRYABLE_GATEWAY_STATUSES.has(res.status) ? 'SERVER_UNAVAILABLE' : ''),
+      details: payload?.error?.details || {},
+    });
   }
   return payload;
 }

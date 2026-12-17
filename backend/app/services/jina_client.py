@@ -26,6 +26,7 @@ async def post_jina_json(
     transport: httpx.AsyncBaseTransport | None = None,
     max_retries: int = 1,
     extra_headers: dict[str, str] | None = None,
+    timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Execute an authenticated POST request against Jina AI with retries and secret redaction."""
     if not settings.is_jina_configured:
@@ -40,7 +41,12 @@ async def post_jina_json(
     if extra_headers:
         headers.update(extra_headers)
 
-    timeout = httpx.Timeout(settings.jina_timeout_seconds)
+    effective_timeout = (
+        float(timeout_seconds)
+        if timeout_seconds is not None and timeout_seconds > 0
+        else float(settings.jina_timeout_seconds)
+    )
+    timeout = httpx.Timeout(effective_timeout)
     last_exc: Exception | None = None
 
     for attempt in range(max_retries + 1):

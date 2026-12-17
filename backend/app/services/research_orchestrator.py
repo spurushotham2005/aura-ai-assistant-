@@ -34,6 +34,33 @@ _DEEP_RESEARCH_RE = re.compile(
     r"\b(deep\s+research|comprehensive\s+report|full\s+research\s+report|in-depth\s+report)\b",
     re.IGNORECASE,
 )
+
+# Social/video hosts that routinely stall Jina Reader for 20-30s+ while returning gated boilerplate.
+# They remain kept as search snippet citations, just skipped during full-page Jina Reader enrichment.
+_SKIP_READER_DOMAINS = frozenset(
+    {
+        "reddit.com",
+        "old.reddit.com",
+        "youtube.com",
+        "m.youtube.com",
+        "youtu.be",
+        "twitter.com",
+        "x.com",
+        "instagram.com",
+        "facebook.com",
+        "tiktok.com",
+        "linkedin.com",
+        "pinterest.com",
+        "quora.com",
+    }
+)
+
+
+def _is_slow_reader_domain(domain: str) -> bool:
+    host = (domain or "").strip().lower().removeprefix("www.")
+    if not host:
+        return False
+    return host in _SKIP_READER_DOMAINS or any(host.endswith(f".{d}") for d in _SKIP_READER_DOMAINS)
 _LIVE_WEB_HINT_RE = re.compile(
     r"\b(latest|recent|current|news|today|2024|2025|2026|2027|search\s+(the\s+)?(web|internet)|"
     r"look\s+up|find\s+(online|the\s+best|sources)|developments?|trends?|company|product|release|announcement|"
@@ -185,22 +212,25 @@ class ResearchOrchestrator:
         else:
             planner_model = self.settings.router_groq_model
         try:
-            raw = await planner.complete_json(
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Break the research topic into 3 distinct web search sub-questions covering: "
-                            "(1) recent facts/developments, (2) comparisons/alternatives/best practices, and "
-                            "(3) limitations/challenges. Return strict JSON: "
-                            '{"sub_questions": ["q1", "q2", "q3"]}. Keep each under 14 words.'
-                        ),
-                    },
-                    {"role": "user", "content": clean_topic},
-                ],
-                model=planner_model,
-                temperature=0.2,
-                max_tokens=220,
+            raw = await asyncio.wait_for(
+                planner.complete_json(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "Break the research topic into 3 distinct web search sub-questions covering: "
+                                "(1) recent facts/developments, (2) comparisons/alternatives/best practices, and "
+                                "(3) limitations/challenges. Return strict JSON: "
+                                '{"sub_questions": ["q1", "q2", "q3"]}. Keep each under 14 words.'
+                            ),
+                        },
+                        {"role": "user", "content": clean_topic},
+                    ],
+                    model=planner_model,
+                    temperature=0.2,
+                    max_tokens=220,
+                ),
+                timeout=5.0,
             )
             parsed = json.loads(raw)
             items = [
@@ -321,16 +351,53 @@ class ResearchOrchestrator:
         raw_sources: list[dict[str, Any]],
         *,
         limit: int = 2,
+        per_page_timeout: float = 5.5,
+        overall_timeout: float = 6.5,
     ) -> None:
-        """Read top public result URLs via Jina Reader in parallel; fall back cleanly to search snippets if a page fails."""
+        """Read top fast, high-reliability URLs via Jina Reader in parallel.
+
+        Skips slow social/video hosts and uses asyncio.wait so completed fast pages
+        are preserved even when a slow straggler times out (falling back to search snippets).
+        """
         if not self.extractor.settings.is_jina_configured:
             return
-        candidates = [s for s in raw_sources if s.get("url")][:limit]
+        reliability_rank = {"high": 0, "standard": 1, "low": 2}
+        eligible = [
+            s
+            for s in raw_sources
+            if s.get("url") and not _is_slow_reader_domain(str(s.get("domain") or ""))
+        ]
+        eligible.sort(key=lambda s: (reliability_rank.get(str(s.get("reliability") or "standard"), 1), -float(s.get("score") or 0.0)))
+        candidates = eligible[:limit]
         if not candidates:
             return
-        tasks = [self.extractor.fetch_and_extract(str(src["url"])) for src in candidates]
-        extracted_list = await asyncio.gather(*tasks, return_exceptions=True)
-        for src, result in zip(candidates, extracted_list):
+
+        task_to_src = {
+            asyncio.create_task(
+                self.extractor.fetch_and_extract(
+                    str(src["url"]),
+                    timeout_seconds=per_page_timeout,
+                    max_retries=0,
+                )
+            ): src
+            for src in candidates
+        }
+        done, pending = await asyncio.wait(
+            task_to_src.keys(),
+            timeout=overall_timeout,
+            return_when=asyncio.ALL_COMPLETED,
+        )
+        for pending_task in pending:
+            pending_task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        for task in done:
+            src = task_to_src[task]
+            try:
+                result = task.result()
+            except Exception:
+                continue
             if isinstance(result, dict) and result.get("content"):
                 src["content"] = result["content"]
                 src["raw_content"] = result["content"]
@@ -354,6 +421,7 @@ class ResearchOrchestrator:
         memories: list[dict[str, Any]] | None = None,
         save_report: bool = True,
         extra_doc_chunks: list[dict[str, Any]] | None = None,
+        existing_plan: Any | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Run end-to-end live web search / deep research / URL summary / comparison and stream progress."""
         cleaned_query = (query or "").strip()
@@ -365,7 +433,7 @@ class ResearchOrchestrator:
             mode = "webpage"
 
         self.provider_router.sync_clients(groq=self.groq, sarvam=self.sarvam)
-        plan = await self.provider_router.plan_execution(
+        plan = existing_plan if existing_plan is not None else await self.provider_router.plan_execution(
             user_message=cleaned_query,
             requested_provider=provider,
             requested_model=model,
@@ -442,7 +510,13 @@ class ResearchOrchestrator:
                 },
             )
             search_tasks = [
-                self.search_service.search(sq, max_results=4, search_depth="advanced")
+                self.search_service.search(
+                    sq,
+                    max_results=4,
+                    search_depth="advanced",
+                    timeout_seconds=12.0,
+                    max_retries=0,
+                )
                 for sq in sub_questions
             ]
             batches = await asyncio.gather(*search_tasks, return_exceptions=True)
@@ -463,7 +537,21 @@ class ResearchOrchestrator:
                     code="NO_SEARCH_RESULTS",
                     status_code=404,
                 )
-            await self._enrich_top_sources_with_reader(raw_sources, limit=2)
+            yield AgentEvent(
+                event="status",
+                data={
+                    "stage": "reading_sources",
+                    "mode": "deep",
+                    "sources_count": len(raw_sources),
+                    "message": f"Reading top authoritative sources across {len(raw_sources)} results...",
+                },
+            )
+            await self._enrich_top_sources_with_reader(
+                raw_sources,
+                limit=2,
+                per_page_timeout=7.5,
+                overall_timeout=8.5,
+            )
             citations = build_citations(raw_sources, max_citations=8)
             unique_domains = len({c["domain"] for c in citations if c.get("domain")})
             yield AgentEvent(
@@ -493,10 +581,26 @@ class ResearchOrchestrator:
                     search_query,
                     max_results=max(4, min(6, self.settings.max_search_results)),
                     search_depth="basic",
+                    timeout_seconds=12.0,
+                    max_retries=1,
                 )
                 raw_sources = _select_diverse_sources(raw_hits, limit=6)
                 if raw_sources:
-                    await self._enrich_top_sources_with_reader(raw_sources, limit=2)
+                    yield AgentEvent(
+                        event="status",
+                        data={
+                            "stage": "reading_sources",
+                            "mode": mode,
+                            "sources_count": len(raw_sources),
+                            "message": f"Reading top sources across {len(raw_sources)} Jina AI results...",
+                        },
+                    )
+                    await self._enrich_top_sources_with_reader(
+                        raw_sources,
+                        limit=2,
+                        per_page_timeout=5.5,
+                        overall_timeout=6.5,
+                    )
                     citations = build_citations(raw_sources, max_citations=6)
                     unique_domains = len({c["domain"] for c in citations if c.get("domain")})
                     yield AgentEvent(

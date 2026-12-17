@@ -61,6 +61,8 @@ class JinaSearchService:
         max_results: int | None = None,
         search_depth: str = "basic",
         include_raw_content: bool = False,
+        timeout_seconds: float | None = None,
+        max_retries: int = 1,
     ) -> list[dict[str, Any]]:
         """Query Jina Search API (s.jina.ai) and return validated, deduplicated, ranked results."""
         cleaned_query = " ".join((query or "").strip().split())
@@ -76,10 +78,14 @@ class JinaSearchService:
             1,
             min(8, int(max_results or self.settings.max_search_results)),
         )
+        effective_timeout = max(
+            5.0,
+            float(timeout_seconds) if timeout_seconds is not None and timeout_seconds > 0 else 12.0,
+        )
 
         extra_headers = {
             "X-Retain-Images": "none",
-            "X-Timeout": "20",
+            "X-Timeout": str(max(5, int(effective_timeout))),
         }
         if not include_raw_content:
             # Fast SERP + snippets from s.jina.ai (~2-3s); selected top pages are read cleanly via r.jina.ai
@@ -90,7 +96,8 @@ class JinaSearchService:
             payload={"q": cleaned_query[:400]},
             settings=self.settings,
             transport=self._transport,
-            max_retries=1,
+            max_retries=max(0, int(max_retries)),
+            timeout_seconds=effective_timeout,
             extra_headers=extra_headers,
         )
 

@@ -149,6 +149,7 @@ class AuraOrchestrator:
         requested_agent: str,
         has_documents: bool,
         voice_mode: bool = False,
+        fast_mode: bool = False,
     ) -> tuple[str, str | None, str, str, str]:
         """Resolve (primary_agent_id, collaborator_agent_id, routing_mode, routing_reason, cleaned_message)."""
         cleaned_message = user_message.strip()
@@ -217,9 +218,10 @@ class AuraOrchestrator:
         if fallback_id != "conversational":
             return fallback_id, None, "auto", fallback_reason, cleaned_message
 
-        # Skip redundant LLM classification round-trip on concise fast conversational turns
+        # Skip redundant LLM classification round-trip on concise fast conversational turns or LOW speed mode
         if (
             not voice_mode
+            and not fast_mode
             and len(cleaned_message.split()) >= 6
             and self.groq.is_configured
             and self.provider_router.health.is_healthy("groq")
@@ -293,7 +295,8 @@ class AuraOrchestrator:
         )
         has_live_or_compare_research = bool(
             re.search(
-                r"\b(latest|recent\s+developments?|news|today|search\s+(the\s+)?(web|internet)|"
+                r"\b(latest|recent\s+developments?|news|today(?:'s)?\s+(?:news|headlines|events|updates|weather|prices?)|"
+                r"(?:happened|updates?|weather|prices?|scores?)\s+today|search\s+(the\s+)?(web|internet)|"
                 r"deep\s+research|comprehensive\s+report|compare|comparison|versus|vs\.?|pros\s+and\s+cons)\b",
                 message,
                 re.IGNORECASE,
@@ -462,11 +465,11 @@ class AuraOrchestrator:
             r1, r2 = await asyncio.gather(
                 asyncio.wait_for(
                     p1_llm.complete_text(messages=prompt_msgs, model=plan.primary_model, temperature=0.3, max_tokens=500),
-                    timeout=20.0,
+                    timeout=12.0,
                 ),
                 asyncio.wait_for(
                     p2_llm.complete_text(messages=prompt_msgs, model=plan.secondary_model, temperature=0.3, max_tokens=500),
-                    timeout=20.0,
+                    timeout=12.0,
                 ),
                 return_exceptions=True,
             )
@@ -514,7 +517,7 @@ class AuraOrchestrator:
                         temperature=0.2,
                         max_tokens=500,
                     ),
-                    timeout=18.0,
+                    timeout=10.0,
                 )
                 if sec_out and sec_out.strip():
                     bridge = (
@@ -565,11 +568,20 @@ class AuraOrchestrator:
         self.research_orchestrator.sarvam = self.sarvam
         self.research_orchestrator.provider_router = self.provider_router
 
-        existing_conv: dict[str, Any] | None = None
-        if conversation_id:
-            existing_conv = await repo.get_conversation(conversation_id, user_id=user_id)
+        async def _empty_docs() -> list[dict[str, Any]]:
+            return []
 
-        explicit_attached_docs = await repo.get_documents_by_ids(document_ids, user_id=user_id)
+        async def _empty_msgs() -> list[dict[str, Any]]:
+            return []
+
+        async def _none_conv() -> dict[str, Any] | None:
+            return None
+
+        existing_conv, explicit_attached_docs, history = await asyncio.gather(
+            repo.get_conversation(conversation_id, user_id=user_id) if conversation_id else _none_conv(),
+            repo.get_documents_by_ids(document_ids, user_id=user_id) if document_ids else _empty_docs(),
+            repo.list_messages(conversation_id, user_id=user_id, limit=100) if conversation_id else _empty_msgs(),
+        )
         attached_docs = list(explicit_attached_docs)
         if not attached_docs and conversation_id:
             conv_docs = await repo.list_documents(user_id=user_id, conversation_id=conversation_id)
@@ -583,7 +595,6 @@ class AuraOrchestrator:
         attached_images = [d for d in attached_docs if str(d.get("mime_type") or "").lower().startswith("image/")]
         text_docs = [d for d in attached_docs if d not in attached_images]
 
-        history = await repo.list_messages(conversation_id, user_id=user_id, limit=100) if conversation_id else []
         normalized_research_mode = (research_mode or "").strip().lower() or None
 
         prior_image_ctx = await self.image_manager.find_latest_image_context(
@@ -693,11 +704,17 @@ class AuraOrchestrator:
             return
 
         attached_docs = text_docs
+        is_fast_turn = (
+            normalize_speed_mode(requested_speed_mode)
+            or normalize_speed_mode(requested_model)
+            or (normalize_speed_mode(existing_conv.get("model")) if existing_conv else None)
+        ) == "low"
         primary_id, collab_id, routing_mode, routing_reason, cleaned_message = await self.route_turn(
             user_message=user_message,
             requested_agent=requested_agent,
             has_documents=bool(attached_docs),
             voice_mode=voice_mode,
+            fast_mode=is_fast_turn,
         )
         if normalized_research_mode in {"web_search", "deep", "webpage", "comparison"}:
             primary_id = "research"
@@ -750,13 +767,12 @@ class AuraOrchestrator:
         else:
             utility_llm = primary_llm
 
-        productivity_items = await repo.list_productivity_items(user_id=user_id)
-        preferences = await repo.get_preferences(user_id=user_id)
-        active_memories = (
-            await repo.list_memories(user_id=user_id, active_only=True)
-            if preferences.get("memory_enabled", True)
-            else []
+        productivity_items, preferences, raw_memories = await asyncio.gather(
+            repo.list_productivity_items(user_id=user_id),
+            repo.get_preferences(user_id=user_id),
+            repo.list_memories(user_id=user_id, active_only=True),
         )
+        active_memories = raw_memories if preferences.get("memory_enabled", True) else []
 
         await repo.add_message(
             user_id=user_id,
@@ -944,6 +960,7 @@ class AuraOrchestrator:
                     memories=relevant_memories,
                     save_report=True,
                     extra_doc_chunks=selected_chunks,
+                    existing_plan=plan,
                 )
                 async for event in event_stream:
                     if event.event == "_internal_complete":
@@ -1053,14 +1070,24 @@ class AuraOrchestrator:
                 yield pe
 
             if preferences.get("memory_enabled", True) and not voice_mode:
-                saved_memories = await extract_and_store_memories(
-                    user_id=user_id,
-                    user_message=cleaned_message,
-                    conversation_id=conversation_id,
-                    groq=utility_llm,
-                    settings=self.settings,
-                    repo=repo,
-                )
+                try:
+                    saved_memories = await asyncio.wait_for(
+                        extract_and_store_memories(
+                            user_id=user_id,
+                            user_message=cleaned_message,
+                            conversation_id=conversation_id,
+                            groq=utility_llm,
+                            settings=self.settings,
+                            repo=repo,
+                        ),
+                        timeout=6.0,
+                    )
+                except asyncio.TimeoutError:
+                    logger.debug("Memory extraction timed out after 6s; continuing stream completion")
+                    saved_memories = []
+                except Exception as mem_exc:
+                    logger.debug("Memory extraction skipped: %s", sanitize_error_message(str(mem_exc)))
+                    saved_memories = []
                 if saved_memories:
                     yield AgentEvent(
                         event="artifact",
@@ -1082,6 +1109,7 @@ class AuraOrchestrator:
                 agent_id=primary_agent.definition.id,
                 model=effective_model,
                 metadata={
+                    "agent_name": primary_agent.definition.name,
                     "provider": effective_provider,
                     "routing_mode": routing_mode,
                     "routing_reason": routing_reason,
@@ -1104,17 +1132,17 @@ class AuraOrchestrator:
                     "research_report_id": research_report["id"] if research_report else None,
                 },
             )
-            await repo.record_agent_run(
-                message_id=saved_msg["id"],
-                agent_id=primary_agent.definition.id,
-                routing_mode=routing_mode,
-                routing_reason=f"{routing_reason} [{plan.strategy}:{effective_model}]",
-                latency_ms=latency_ms,
-                prompt_tokens=prompt_tokens or estimated_prompt_tokens,
-                completion_tokens=completion_tokens,
-            )
-            try:
-                await AuthRepository(repo.conn).log_ai_usage(
+            run_res, usage_res = await asyncio.gather(
+                repo.record_agent_run(
+                    message_id=saved_msg["id"],
+                    agent_id=primary_agent.definition.id,
+                    routing_mode=routing_mode,
+                    routing_reason=f"{routing_reason} [{plan.strategy}:{effective_model}]",
+                    latency_ms=latency_ms,
+                    prompt_tokens=prompt_tokens or estimated_prompt_tokens,
+                    completion_tokens=completion_tokens,
+                ),
+                AuthRepository(repo.conn).log_ai_usage(
                     user_id=user_id,
                     conversation_id=conversation_id,
                     agent_id=primary_agent.definition.id,
@@ -1125,9 +1153,13 @@ class AuraOrchestrator:
                     latency_ms=latency_ms,
                     prompt_tokens=prompt_tokens or estimated_prompt_tokens,
                     completion_tokens=completion_tokens,
-                )
-            except Exception:
-                pass
+                ),
+                return_exceptions=True,
+            )
+            if isinstance(run_res, BaseException):
+                raise run_res
+            if isinstance(usage_res, BaseException):
+                logger.debug("AI usage log skipped: %s", sanitize_error_message(str(usage_res)))
 
             yield AgentEvent(
                 event="done",
@@ -1136,6 +1168,8 @@ class AuraOrchestrator:
                     "conversation_title": conv["title"],
                     "message": saved_msg,
                     "routing": {
+                        "agent_id": primary_agent.definition.id,
+                        "agent_name": primary_agent.definition.name,
                         "provider": effective_provider,
                         "model": effective_model,
                         "model_mode": plan.mode,
@@ -1301,6 +1335,7 @@ class AuraOrchestrator:
                 agent_id="conversational",
                 model=vision["model"],
                 metadata={
+                    "agent_name": "AURA",
                     "provider": "pollinations",
                     "model_mode": "auto",
                     "speed_mode": speed_mode,
@@ -1333,6 +1368,8 @@ class AuraOrchestrator:
                     "conversation_title": conv["title"],
                     "message": saved_msg,
                     "routing": {
+                        "agent_id": "conversational",
+                        "agent_name": "AURA",
                         "provider": "pollinations",
                         "model": vision["model"],
                         "model_mode": "auto",

@@ -1,16 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
   Check,
   ChevronDown,
   FileText,
   Mic,
   Paperclip,
   RefreshCw,
-  Send,
   SpellCheck,
   Square,
   X,
 } from 'lucide-react';
+import { buildApiUrl } from '../../services/api';
 import {
   analyzeSpellingAndGrammar,
   initSpellChecker,
@@ -410,8 +411,7 @@ export function ComposerDock({
           {attachedDocs.map((doc) => {
             const isImg =
               String(doc.mime_type || '').startsWith('image/') || IMAGE_EXT_RE.test(doc.filename || '');
-            const apiBase = (import.meta.env.VITE_API_BASE || '').trim().replace(/\/+$/, '');
-            const thumbSrc = doc.previewUrl || (doc.id ? `${apiBase}/api/documents/${doc.id}/file` : '');
+            const thumbSrc = doc.previewUrl || (doc.id ? buildApiUrl(`/api/documents/${doc.id}/file`) : '');
             if (isImg) {
               return (
                 <div key={doc.id} className="attached-image-card">
@@ -767,7 +767,7 @@ export function ComposerDock({
                 title="Send message"
                 aria-label="Send message"
               >
-                <Send size={16} strokeWidth={2.2} className="aura-arrow-send-icon" />
+                <ArrowUp size={17} strokeWidth={2.4} className="aura-arrow-send-icon" />
               </button>
             )}
           </div>

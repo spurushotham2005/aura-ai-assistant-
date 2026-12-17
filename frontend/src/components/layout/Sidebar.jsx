@@ -1,8 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
-  ArrowUpRight,
-  BookmarkCheck,
   Brain,
   Check,
   CheckSquare,
@@ -10,17 +7,17 @@ import {
   ChevronRight,
   Compass,
   Edit2,
-  FileText,
   FolderOpen,
+  Gauge,
   Home,
   MessageSquare,
   MessageSquarePlus,
   Mic,
   PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   Search,
   Settings,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -33,8 +30,12 @@ import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   clampSidebarWidth,
-  formatRelativeTime,
 } from '../../services/workspacePrefs';
+
+function formatTokenCount(value) {
+  const n = Math.max(0, Number(value || 0));
+  return n.toLocaleString();
+}
 
 export function Sidebar({
   isCollapsed = false,
@@ -45,7 +46,10 @@ export function Sidebar({
   onChangeSidebarWidth,
   currentUser = null,
   isGuest = false,
+  guestSession = null,
+  accountUsage = null,
   onOpenSettings,
+  onNavigateAuth,
   activeView,
   onChangeView,
   conversations,
@@ -62,11 +66,8 @@ export function Sidebar({
   onSelectAgent,
   documents,
   memories,
-  memoryEnabled = true,
   openTasksCount = 0,
   researchReports = [],
-  onSelectResearchReport,
-  onStartDeepResearch,
   onOpenVoiceMode,
   responseMode,
   backendStatus,
@@ -74,10 +75,10 @@ export function Sidebar({
 }) {
   const [historyOpen, setHistoryOpen] = useState(true);
   const [agentsOpen, setAgentsOpen] = useState(false);
-  const [activityOpen, setActivityOpen] = useState(false);
   const [renamingId, setRenamingId] = useState(null);
   const [renameText, setRenameText] = useState('');
   const [isResizing, setIsResizing] = useState(false);
+  const railMode = isCollapsed && !isMobileOpen;
   const asideRef = useRef(null);
   const activeResizeWidthRef = useRef(sidebarWidth);
 
@@ -151,10 +152,6 @@ export function Sidebar({
     }
   };
 
-  const recentDocuments = documents.slice(0, 2);
-  const savedResearchCount = researchReports.filter((r) => r.is_saved).length;
-  const recentResearchList = researchReports.slice(0, 2);
-  const latestMemory = memories[0]?.content || '';
   const isOnline =
     responseMode === 'mock' ||
     Boolean(
@@ -162,6 +159,49 @@ export function Sidebar({
         backendStatus?.sarvamConfigured ||
         backendStatus?.pollinationsConfigured
     );
+
+  // Real backend token usage calculation (never hardcoded)
+  const hasAccountUsage = Boolean(!isGuest && accountUsage);
+  const quotaExempt = Boolean(accountUsage?.exempt);
+  const dailyUsed = Math.max(0, Number(accountUsage?.daily_usage || 0));
+  const monthlyUsed = Math.max(0, Number(accountUsage?.monthly_usage || 0));
+  const dailyLimit = Math.max(
+    0,
+    Number(accountUsage?.daily_limit ?? accountUsage?.configured_daily_limit ?? 0)
+  );
+  const monthlyLimit = Math.max(
+    0,
+    Number(accountUsage?.monthly_limit ?? accountUsage?.configured_monthly_limit ?? 0)
+  );
+  const remainingTokens = accountUsage?.remaining_tokens;
+  const backendUsagePct = Number(accountUsage?.usage_percentage);
+  const computedUsedPct = (() => {
+    if (quotaExempt) return 0;
+    if (Number.isFinite(backendUsagePct) && backendUsagePct >= 0) {
+      return Math.max(0, Math.min(100, Math.round(backendUsagePct)));
+    }
+    const dailyPct = dailyLimit > 0 ? (dailyUsed / dailyLimit) * 100 : 0;
+    const monthlyPct = monthlyLimit > 0 ? (monthlyUsed / monthlyLimit) * 100 : 0;
+    return Math.max(0, Math.min(100, Math.round(Math.max(dailyPct, monthlyPct))));
+  })();
+  const usageNearCap = !quotaExempt && computedUsedPct >= 85;
+
+  const hasGuestUsage = Boolean(isGuest && guestSession?.active);
+  const guestLimit = Math.max(1, Number(guestSession?.requestLimit || 5));
+  const guestUsed = Math.max(0, Number(guestSession?.requestsUsed || 0));
+  const guestRemaining = Math.max(
+    0,
+    Number(guestSession?.remaining ?? guestLimit - guestUsed)
+  );
+  const guestUsedPct = Math.max(0, Math.min(100, Math.round((guestUsed / guestLimit) * 100)));
+
+  const usageTooltip = hasAccountUsage
+    ? quotaExempt
+      ? `Token Usage — Admin Exempt | Daily: ${formatTokenCount(dailyUsed)} | Monthly: ${formatTokenCount(monthlyUsed)}`
+      : `Token Usage — Remaining: ${formatTokenCount(remainingTokens)} | Daily: ${formatTokenCount(dailyUsed)}${dailyLimit ? `/${formatTokenCount(dailyLimit)}` : ''} | Monthly: ${formatTokenCount(monthlyUsed)}${monthlyLimit ? `/${formatTokenCount(monthlyLimit)}` : ''}`
+    : hasGuestUsage
+    ? `Guest Usage — Remaining: ${guestRemaining}/${guestLimit} requests`
+    : 'Token Usage';
 
   const startRename = (conv) => {
     setRenamingId(conv.id);
@@ -189,7 +229,7 @@ export function Sidebar({
         className={[
           'slide-sidebar',
           'glass-panel-elevated',
-          isCollapsed ? 'slide-sidebar--collapsed' : '',
+          railMode ? 'slide-sidebar--collapsed' : '',
           isMobileOpen ? 'slide-sidebar--open' : '',
           isResizing ? 'slide-sidebar--resizing' : '',
         ]
@@ -198,19 +238,13 @@ export function Sidebar({
         style={{ '--sidebar-width': `${sidebarWidth}px` }}
         aria-label="AURA Navigation Sidebar"
       >
-        {/* Fixed Header: Emblem, Wordmark & Collapse / Mobile Close */}
+        {/* Fixed Header: Interactive Aura Logo & SINGLE Sidebar Expand/Collapse Toggle */}
         <div className="slide-sidebar-header">
-          <button
-            type="button"
-            className="sidebar-brand-btn"
-            onClick={() => {
-              onChangeView('home');
-              closeIfMobile();
-            }}
-            title="Return to Main Dashboard"
-          >
-            <AuraLogoMark size={32} animated={false} showSubtitle />
-          </button>
+          {!railMode && (
+            <div className="sidebar-brand-wrap">
+              <AuraLogoMark size={30} animated={false} showSubtitle interactive />
+            </div>
+          )}
 
           <button
             type="button"
@@ -222,495 +256,523 @@ export function Sidebar({
                 onToggleCollapse?.();
               }
             }}
-            aria-label={isMobileOpen ? 'Close sidebar' : 'Collapse sidebar'}
-            title={isMobileOpen ? 'Close sidebar' : 'Collapse sidebar'}
+            aria-label={
+              isMobileOpen
+                ? 'Close sidebar'
+                : railMode
+                ? 'Expand sidebar'
+                : 'Collapse sidebar'
+            }
+            title={
+              isMobileOpen
+                ? 'Close sidebar'
+                : railMode
+                ? 'Expand sidebar'
+                : 'Collapse sidebar'
+            }
           >
-            {isMobileOpen ? <X size={16} /> : <PanelLeftClose size={16} />}
+            {isMobileOpen ? (
+              <X size={16} />
+            ) : railMode ? (
+              <PanelLeftOpen size={16} />
+            ) : (
+              <PanelLeftClose size={16} />
+            )}
           </button>
         </div>
 
         {/* Scrollable Content */}
-        <div className="slide-sidebar-scroll">
-          {/* Top Quick Actions: New Chat & Search Chats */}
-          <div className="sidebar-top-actions">
+        {railMode ? (
+          <div className="sidebar-collapsed-rail">
             <button
               type="button"
-              className="spatial-nav-item spatial-nav-item--cta"
+              className="icon-btn sidebar-rail-btn"
               onClick={() => {
                 onNewChat();
                 onChangeView('chat');
-                closeIfMobile();
               }}
+              title="New Chat"
+              aria-label="New Chat"
             >
               <MessageSquarePlus size={16} />
-              <span className="spatial-nav-label">New Chat</span>
             </button>
-
-            <div className="sidebar-search">
-              <Search size={14} className="sidebar-search-icon" />
-              <input
-                type="text"
-                className="glass-input sidebar-search-input"
-                placeholder="Search chats..."
-                value={search}
-                onChange={(e) => {
-                  onSearchChange(e.target.value);
-                  if (!historyOpen) setHistoryOpen(true);
-                }}
-                aria-label="Search chats"
-              />
-            </div>
-          </div>
-
-          {/* A. MAIN NAVIGATION */}
-          <nav className="spatial-nav-list" aria-label="Main Navigation">
             <button
               type="button"
-              className={`spatial-nav-item ${activeView === 'home' ? 'spatial-nav-item--active' : ''}`}
-              onClick={() => {
-                onChangeView('home');
-                closeIfMobile();
-              }}
+              className={`icon-btn sidebar-rail-btn ${activeView === 'home' ? 'sidebar-rail-btn--active' : ''}`}
+              onClick={() => onChangeView('home')}
+              title="Home"
+              aria-label="Home"
             >
-              <Home size={15} />
-              <span className="spatial-nav-label">Home</span>
+              <Home size={16} />
             </button>
-
             <button
               type="button"
-              className={`spatial-nav-item ${activeView === 'chat' ? 'spatial-nav-item--active' : ''}`}
+              className={`icon-btn sidebar-rail-btn ${activeView === 'chat' ? 'sidebar-rail-btn--active' : ''}`}
               onClick={() => {
                 onChangeView('chat');
                 setHistoryOpen(true);
-                closeIfMobile();
               }}
+              title="Chat History"
+              aria-label="Chat History"
             >
-              <MessageSquare size={15} />
-              <span className="spatial-nav-label">Chat History</span>
-              <span className="spatial-nav-count">{conversations.length}</span>
+              <MessageSquare size={16} />
             </button>
-
             <button
               type="button"
-              className={`spatial-nav-item ${activeView === 'memory' ? 'spatial-nav-item--active' : ''}`}
-              onClick={() => {
-                onChangeView('memory');
-                closeIfMobile();
-              }}
+              className={`icon-btn sidebar-rail-btn ${activeView === 'memory' ? 'sidebar-rail-btn--active' : ''}`}
+              onClick={() => onChangeView('memory')}
+              title="Memory"
+              aria-label="Memory"
             >
-              <Brain size={15} />
-              <span className="spatial-nav-label">Memory</span>
-              <span className="spatial-nav-count">{memories.length}</span>
+              <Brain size={16} />
             </button>
-
             <button
               type="button"
-              className={`spatial-nav-item ${activeView === 'library' ? 'spatial-nav-item--active' : ''}`}
-              onClick={() => {
-                onChangeView('library');
-                closeIfMobile();
-              }}
+              className={`icon-btn sidebar-rail-btn ${activeView === 'library' ? 'sidebar-rail-btn--active' : ''}`}
+              onClick={() => onChangeView('library')}
+              title="Documents"
+              aria-label="Documents"
             >
-              <FolderOpen size={15} />
-              <span className="spatial-nav-label">Documents</span>
-              <span className="spatial-nav-count">{documents.length}</span>
+              <FolderOpen size={16} />
             </button>
-
             <button
               type="button"
-              className={`spatial-nav-item ${activeView === 'research' ? 'spatial-nav-item--active' : ''}`}
+              className={`icon-btn sidebar-rail-btn ${activeView === 'research' ? 'sidebar-rail-btn--active' : ''}`}
               onClick={() => {
                 onSelectAgent('research');
                 onChangeView('research');
-                closeIfMobile();
               }}
+              title="Research"
+              aria-label="Research"
             >
-              <Compass size={15} />
-              <span className="spatial-nav-label">Research</span>
-              {researchReports.length > 0 && (
-                <span className="spatial-nav-count">{researchReports.length}</span>
-              )}
+              <Compass size={16} />
             </button>
-
             <button
               type="button"
-              className={`spatial-nav-item ${activeView === 'tasks' ? 'spatial-nav-item--active' : ''}`}
-              onClick={() => {
-                onChangeView('tasks');
-                closeIfMobile();
-              }}
+              className={`icon-btn sidebar-rail-btn ${activeView === 'tasks' ? 'sidebar-rail-btn--active' : ''}`}
+              onClick={() => onChangeView('tasks')}
+              title="Tasks"
+              aria-label="Tasks"
             >
-              <CheckSquare size={15} />
-              <span className="spatial-nav-label">Tasks</span>
-              {openTasksCount > 0 && <span className="spatial-nav-count">{openTasksCount}</span>}
+              <CheckSquare size={16} />
             </button>
-          </nav>
+          </div>
+        ) : (
+          <div className="slide-sidebar-scroll">
+            {/* Top Quick Actions: New Chat & Search Chats */}
+            <div className="sidebar-top-actions">
+              <button
+                type="button"
+                className="spatial-nav-item spatial-nav-item--cta"
+                onClick={() => {
+                  onNewChat();
+                  onChangeView('chat');
+                  closeIfMobile();
+                }}
+              >
+                <MessageSquarePlus size={16} />
+                <span className="spatial-nav-label">New Chat</span>
+              </button>
 
-          {/* Expandable Chat History List */}
-          <section className="sidebar-section-block">
-            <button
-              type="button"
-              className="sidebar-section-header"
-              onClick={() => setHistoryOpen((v) => !v)}
-              aria-expanded={historyOpen}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                {historyOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <span>Chats</span>
-              </span>
-              <span>{conversations.length}</span>
-            </button>
+              <div className="sidebar-search">
+                <Search size={14} className="sidebar-search-icon" />
+                <input
+                  type="text"
+                  className="glass-input sidebar-search-input"
+                  placeholder="Search chats..."
+                  value={search}
+                  onChange={(e) => {
+                    onSearchChange(e.target.value);
+                    if (!historyOpen) setHistoryOpen(true);
+                  }}
+                  aria-label="Search chats"
+                />
+              </div>
+            </div>
 
-            {historyOpen && (
-              <div className="sidebar-collapsible-content">
-                <div className="sidebar-list">
-                  {isLoadingList && conversations.length === 0 ? (
-                    <div className="sidebar-empty">Loading conversations...</div>
-                  ) : conversations.length === 0 ? (
-                    <div className="sidebar-empty">No conversations match your search.</div>
-                  ) : (
-                    conversations.map((conv) => {
-                      const isActive = activeView === 'chat' && conv.id === activeId;
-                      const isRenaming = renamingId === conv.id;
-                      return (
-                        <div
-                          key={conv.id}
-                          className={`conv-item ${isActive ? 'conv-item--active' : ''}`}
-                          onClick={() => {
-                            if (isRenaming) return;
-                            onChangeView('chat');
-                            onSelect(conv.id);
-                            closeIfMobile();
-                          }}
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (!isRenaming && (e.key === 'Enter' || e.key === ' ')) {
-                              e.preventDefault();
+            {/* A. MAIN NAVIGATION (Zero duplicates) */}
+            <nav className="spatial-nav-list" aria-label="Main Navigation">
+              <button
+                type="button"
+                className={`spatial-nav-item ${activeView === 'home' ? 'spatial-nav-item--active' : ''}`}
+                onClick={() => {
+                  onChangeView('home');
+                  closeIfMobile();
+                }}
+              >
+                <Home size={15} />
+                <span className="spatial-nav-label">Home</span>
+              </button>
+
+              <button
+                type="button"
+                className={`spatial-nav-item ${activeView === 'memory' ? 'spatial-nav-item--active' : ''}`}
+                onClick={() => {
+                  onChangeView('memory');
+                  closeIfMobile();
+                }}
+              >
+                <Brain size={15} />
+                <span className="spatial-nav-label">Memory</span>
+                <span className="spatial-nav-count">{memories.length}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`spatial-nav-item ${activeView === 'library' ? 'spatial-nav-item--active' : ''}`}
+                onClick={() => {
+                  onChangeView('library');
+                  closeIfMobile();
+                }}
+              >
+                <FolderOpen size={15} />
+                <span className="spatial-nav-label">Documents</span>
+                <span className="spatial-nav-count">{documents.length}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`spatial-nav-item ${activeView === 'research' ? 'spatial-nav-item--active' : ''}`}
+                onClick={() => {
+                  onSelectAgent('research');
+                  onChangeView('research');
+                  closeIfMobile();
+                }}
+              >
+                <Compass size={15} />
+                <span className="spatial-nav-label">Research</span>
+                {researchReports.length > 0 && (
+                  <span className="spatial-nav-count">{researchReports.length}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className={`spatial-nav-item ${activeView === 'tasks' ? 'spatial-nav-item--active' : ''}`}
+                onClick={() => {
+                  onChangeView('tasks');
+                  closeIfMobile();
+                }}
+              >
+                <CheckSquare size={15} />
+                <span className="spatial-nav-label">Tasks</span>
+                {openTasksCount > 0 && <span className="spatial-nav-count">{openTasksCount}</span>}
+              </button>
+            </nav>
+
+            {/* B. SINGLE CHAT HISTORY SECTION */}
+            <section className="sidebar-section-block" aria-label="Chat History">
+              <button
+                type="button"
+                className="sidebar-section-header"
+                onClick={() => setHistoryOpen((v) => !v)}
+                aria-expanded={historyOpen}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  {historyOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <MessageSquare size={12} />
+                  <span>Chat History</span>
+                </span>
+                <span>{conversations.length}</span>
+              </button>
+
+              {historyOpen && (
+                <div className="sidebar-collapsible-content">
+                  <div className="sidebar-list">
+                    {isLoadingList && conversations.length === 0 ? (
+                      <div className="sidebar-empty">Loading conversations...</div>
+                    ) : conversations.length === 0 ? (
+                      <div className="sidebar-empty">No conversations match your search.</div>
+                    ) : (
+                      conversations.map((conv) => {
+                        const isActive = activeView === 'chat' && conv.id === activeId;
+                        const isRenaming = renamingId === conv.id;
+                        return (
+                          <div
+                            key={conv.id}
+                            className={`conv-item ${isActive ? 'conv-item--active' : ''}`}
+                            onClick={() => {
+                              if (isRenaming) return;
                               onChangeView('chat');
                               onSelect(conv.id);
                               closeIfMobile();
-                            }
-                          }}
-                        >
-                          <div className="conv-item-main">
-                            {isRenaming ? (
-                              <input
-                                type="text"
-                                className="glass-input conv-rename-input"
-                                value={renameText}
-                                autoFocus
-                                onClick={(e) => e.stopPropagation()}
-                                onChange={(e) => setRenameText(e.target.value)}
-                                onKeyDown={(e) => {
-                                  e.stopPropagation();
-                                  if (e.key === 'Enter') commitRename(conv.id);
-                                  if (e.key === 'Escape') setRenamingId(null);
-                                }}
-                              />
-                            ) : (
-                              <div className="conv-item-title">{conv.title}</div>
-                            )}
-                            <div className="conv-item-meta">
-                              <span>{conv.message_count ?? conv.messages?.length ?? 0} msgs</span>
-                              {conv.is_pinned && <Pin size={10} className="conv-pin-indicator" />}
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (!isRenaming && (e.key === 'Enter' || e.key === ' ')) {
+                                e.preventDefault();
+                                onChangeView('chat');
+                                onSelect(conv.id);
+                                closeIfMobile();
+                              }
+                            }}
+                          >
+                            <div className="conv-item-main">
+                              {isRenaming ? (
+                                <input
+                                  type="text"
+                                  className="glass-input conv-rename-input"
+                                  value={renameText}
+                                  autoFocus
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => setRenameText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Enter') commitRename(conv.id);
+                                    if (e.key === 'Escape') setRenamingId(null);
+                                  }}
+                                />
+                              ) : (
+                                <div className="conv-item-title">{conv.title}</div>
+                              )}
+                              <div className="conv-item-meta">
+                                <span>{conv.message_count ?? conv.messages?.length ?? 0} msgs</span>
+                                {conv.is_pinned && <Pin size={10} className="conv-pin-indicator" />}
+                              </div>
+                            </div>
+
+                            <div className="conv-item-actions" onClick={(e) => e.stopPropagation()}>
+                              {isRenaming ? (
+                                <button
+                                  type="button"
+                                  className="icon-btn icon-btn--xs icon-btn--pinned"
+                                  title="Save title"
+                                  onClick={() => commitRename(conv.id)}
+                                >
+                                  <Check size={11} />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="icon-btn icon-btn--xs"
+                                  title="Rename chat"
+                                  aria-label="Rename chat"
+                                  onClick={() => startRename(conv)}
+                                >
+                                  <Edit2 size={11} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={`icon-btn icon-btn--xs ${
+                                  conv.is_pinned ? 'icon-btn--pinned' : ''
+                                }`}
+                                title={conv.is_pinned ? 'Unpin chat' : 'Pin chat'}
+                                onClick={() => onTogglePin(conv)}
+                              >
+                                <Pin size={11} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn icon-btn--xs icon-btn--danger"
+                                title="Delete chat"
+                                aria-label="Delete chat"
+                                onClick={() => onDelete(conv)}
+                              >
+                                <Trash2 size={11} />
+                              </button>
                             </div>
                           </div>
-
-                          <div className="conv-item-actions" onClick={(e) => e.stopPropagation()}>
-                            {isRenaming ? (
-                              <button
-                                type="button"
-                                className="icon-btn icon-btn--xs icon-btn--pinned"
-                                title="Save title"
-                                onClick={() => commitRename(conv.id)}
-                              >
-                                <Check size={11} />
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="icon-btn icon-btn--xs"
-                                title="Rename chat"
-                                aria-label="Rename chat"
-                                onClick={() => startRename(conv)}
-                              >
-                                <Edit2 size={11} />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className={`icon-btn icon-btn--xs ${
-                                conv.is_pinned ? 'icon-btn--pinned' : ''
-                              }`}
-                              title={conv.is_pinned ? 'Unpin chat' : 'Pin chat'}
-                              onClick={() => onTogglePin(conv)}
-                            >
-                              <Pin size={11} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn icon-btn--xs icon-btn--danger"
-                              title="Delete chat"
-                              aria-label="Delete chat"
-                              onClick={() => onDelete(conv)}
-                            >
-                              <Trash2 size={11} />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* B. SPECIALIST AI AGENTS */}
-          <section className="sidebar-section-block">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <button
-                type="button"
-                className="sidebar-section-header"
-                style={{ width: 'auto' }}
-                onClick={() => setAgentsOpen((v) => !v)}
-                aria-expanded={agentsOpen}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  {agentsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <span>AI Agents</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="copy-code-btn"
-                onClick={() => onSelectAgent('auto')}
-                title="Switch back to Auto Orchestrator"
-              >
-                <span>{selectedAgent === 'auto' ? 'Auto On' : 'Set Auto'}</span>
-              </button>
-            </div>
-
-            {agentsOpen && (
-              <div className="sidebar-agents-list">
-                {agents.map((agent) => {
-                  const active = selectedAgent === agent.id;
-                  const copy = getSpatialAgentCopy(agent);
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      className={`sidebar-agent-row ${active ? 'sidebar-agent-row--active' : ''}`}
-                      onClick={() => {
-                        onSelectAgent(agent.id);
-                        if (activeView !== 'chat' && activeView !== 'home') {
-                          onChangeView('chat');
-                        }
-                        closeIfMobile();
-                      }}
-                      title={agent.description}
-                    >
-                      <span
-                        className="sidebar-agent-icon"
-                        style={{
-                          background: 'rgba(255, 255, 255, 0.05)',
-                          borderColor: 'rgba(255, 255, 255, 0.14)',
-                        }}
-                      >
-                        {agent.id === 'conversational' ? (
-                          <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#f8fafc' }}>
-                            A
-                          </span>
-                        ) : (
-                          <AgentIcon
-                            icon={agent.icon}
-                            size={14}
-                            color={agent.accent_color || '#93c5fd'}
-                          />
-                        )}
-                      </span>
-                      <div className="sidebar-agent-info">
-                        <div className="sidebar-agent-name">{copy.title}</div>
-                        <div className="sidebar-agent-tag">{copy.summary}</div>
-                      </div>
-                      {active && (
-                        <span className="sidebar-active-check" aria-label="Selected agent">
-                          <Check size={12} />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* C. MEMORY STATUS */}
-          <section className="sidebar-memory-card glass-card">
-            <div className="spatial-info-header">
-              <div className="spatial-info-title-group">
-                <span className="spatial-info-icon spatial-info-icon--cyan">
-                  <Brain size={15} style={{ color: '#60a5fa' }} />
-                </span>
-                <div>
-                  <div className="spatial-info-heading">Memory Status</div>
-                  <div className="spatial-status-inline">
-                    <span
-                      className={`status-dot ${
-                        memoryEnabled ? 'status-dot--blue' : 'status-dot--warn'
-                      }`}
-                    />
-                    <span>{memoryEnabled ? 'Active' : 'Inactive'}</span>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
+              )}
+            </section>
+
+            {/* C. EXPANDABLE AI AGENTS SECTION */}
+            <section className="sidebar-section-block" aria-label="AI Agents">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <button
+                  type="button"
+                  className="sidebar-section-header"
+                  style={{ width: 'auto' }}
+                  onClick={() => setAgentsOpen((v) => !v)}
+                  aria-expanded={agentsOpen}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                    {agentsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <span>AI Agents</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="copy-code-btn"
+                  onClick={() => onSelectAgent('auto')}
+                  title="Switch back to Auto Orchestrator"
+                >
+                  <span>{selectedAgent === 'auto' ? 'Auto On' : 'Set Auto'}</span>
+                </button>
               </div>
 
-              <span className="spatial-metric-pill">
-                <strong>{memories.length}</strong>
-                <span>saved</span>
-              </span>
-            </div>
-
-            <p className="spatial-info-desc" style={{ fontSize: '0.74rem' }}>
-              {memoryEnabled
-                ? latestMemory
-                  ? `Latest: “${latestMemory.length > 64 ? `${latestMemory.slice(0, 61)}...` : latestMemory}”`
-                  : 'Long-term memory active across chats.'
-                : 'Memory capture is currently paused.'}
-            </p>
-
-            <button
-              type="button"
-              className="spatial-panel-link"
-              onClick={() => {
-                onChangeView('memory');
-                closeIfMobile();
-              }}
-            >
-              <span>Open Memory Dashboard</span>
-              <ArrowUpRight size={13} />
-            </button>
-          </section>
-
-          {/* D. RECENT ACTIVITY */}
-          <section className="sidebar-section-block">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <button
-                type="button"
-                className="sidebar-section-header"
-                style={{ width: 'auto' }}
-                onClick={() => setActivityOpen((v) => !v)}
-                aria-expanded={activityOpen}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  {activityOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <Activity size={12} color="#60a5fa" />
-                  <span>Recent Activity</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="copy-code-btn"
-                onClick={() => {
-                  onChangeView('chat');
-                  setHistoryOpen(true);
-                  closeIfMobile();
-                }}
-                title="View all Chat History"
-              >
-                <span>View All</span>
-                <ArrowUpRight size={11} />
-              </button>
-            </div>
-
-            {activityOpen && (
-              <div className="sidebar-activity-box">
-                <div className="spatial-activity-block">
-                  <div className="spatial-activity-label">
-                    <FileText size={11} />
-                    <span>Uploaded Documents ({documents.length})</span>
-                  </div>
-                  {recentDocuments.length === 0 ? (
-                    <div className="spatial-activity-empty">No uploaded documents yet.</div>
-                  ) : (
-                    recentDocuments.map((doc) => (
+              {agentsOpen && (
+                <div className="sidebar-agents-list">
+                  {agents.map((agent) => {
+                    const active = selectedAgent === agent.id;
+                    const copy = getSpatialAgentCopy(agent);
+                    return (
                       <button
-                        key={doc.id}
+                        key={agent.id}
                         type="button"
-                        className="spatial-activity-row"
+                        className={`sidebar-agent-row ${active ? 'sidebar-agent-row--active' : ''}`}
                         onClick={() => {
-                          onChangeView('library');
+                          onSelectAgent(agent.id);
+                          if (activeView !== 'chat' && activeView !== 'home') {
+                            onChangeView('chat');
+                          }
                           closeIfMobile();
                         }}
+                        title={agent.description}
                       >
-                        <span className="spatial-activity-row-title">{doc.filename}</span>
-                        <span className="spatial-activity-row-meta">
-                          {formatRelativeTime(doc.created_at) || `${doc.chunk_count || 1}ch`}
+                        <span
+                          className="sidebar-agent-icon"
+                          style={{
+                            background: 'rgba(255, 255, 255, 0.05)',
+                            borderColor: 'rgba(255, 255, 255, 0.14)',
+                          }}
+                        >
+                          {agent.id === 'conversational' ? (
+                            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#f8fafc' }}>
+                              A
+                            </span>
+                          ) : (
+                            <AgentIcon
+                              icon={agent.icon}
+                              size={14}
+                              color={agent.accent_color || '#93c5fd'}
+                            />
+                          )}
                         </span>
+                        <div className="sidebar-agent-info">
+                          <div className="sidebar-agent-name">{copy.title}</div>
+                          <div className="sidebar-agent-tag">{copy.summary}</div>
+                        </div>
+                        {active && (
+                          <span className="sidebar-active-check" aria-label="Selected agent">
+                            <Check size={12} />
+                          </span>
+                        )}
                       </button>
-                    ))
-                  )}
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* D. BOTTOM FOOTER: TOKEN USAGE (RELOCATED FROM HOME), VOICE, SETTINGS & PROFILE */}
+        <div className="sidebar-bottom">
+          {/* Compact Token Usage Panel (Expanded) or Icon + Tooltip (Collapsed) */}
+          {(hasAccountUsage || hasGuestUsage) &&
+            (railMode ? (
+              <div
+                className={`sidebar-usage-collapsed ${usageNearCap || (hasGuestUsage && guestRemaining === 0) ? 'sidebar-usage-collapsed--warn' : ''}`}
+                title={usageTooltip}
+                aria-label={usageTooltip}
+                role="status"
+              >
+                <Gauge size={16} />
+              </div>
+            ) : hasAccountUsage ? (
+              <section
+                className={`sidebar-token-card ${usageNearCap ? 'sidebar-token-card--warn' : ''}`}
+                aria-label="Token usage"
+              >
+                <div className="sidebar-token-head">
+                  <span className="sidebar-token-title">
+                    <Gauge size={12} />
+                    <span>TOKEN USAGE</span>
+                  </span>
+                  {quotaExempt && <span className="sidebar-token-badge">Exempt</span>}
                 </div>
 
-                <div className="spatial-activity-block">
-                  <div className="spatial-activity-label">
-                    <Compass size={11} />
+                <div className="sidebar-token-rows">
+                  <div className="sidebar-token-row">
+                    <span>Remaining</span>
+                    <strong>
+                      {quotaExempt ? 'Unlimited' : formatTokenCount(remainingTokens)}
+                    </strong>
+                  </div>
+                  <div className="sidebar-token-row">
+                    <span>Daily</span>
                     <span>
-                      Research Reports ({researchReports.length})
-                      {savedResearchCount > 0 ? ` • ${savedResearchCount} saved` : ''}
+                      {formatTokenCount(dailyUsed)}
+                      {!quotaExempt && dailyLimit > 0 ? ` / ${formatTokenCount(dailyLimit)}` : ''}
                     </span>
                   </div>
+                  <div className="sidebar-token-row">
+                    <span>Monthly</span>
+                    <span>
+                      {formatTokenCount(monthlyUsed)}
+                      {!quotaExempt && monthlyLimit > 0
+                        ? ` / ${formatTokenCount(monthlyLimit)}`
+                        : ''}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className="sidebar-token-track"
+                  role="progressbar"
+                  aria-label="Token quota usage percentage"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={quotaExempt ? 0 : computedUsedPct}
+                >
+                  <span
+                    className="sidebar-token-fill"
+                    style={{ width: `${quotaExempt ? 0 : computedUsedPct}%` }}
+                  />
+                </div>
+              </section>
+            ) : (
+              <section
+                className={`sidebar-token-card ${guestRemaining === 0 ? 'sidebar-token-card--warn' : ''}`}
+                aria-label="Guest usage"
+              >
+                <div className="sidebar-token-head">
+                  <span className="sidebar-token-title">
+                    <Gauge size={12} />
+                    <span>GUEST USAGE</span>
+                  </span>
+                </div>
+                <div className="sidebar-token-rows">
+                  <div className="sidebar-token-row">
+                    <span>Remaining</span>
+                    <strong>
+                      {guestRemaining} / {guestLimit}
+                    </strong>
+                  </div>
+                </div>
+                <div
+                  className="sidebar-token-track"
+                  role="progressbar"
+                  aria-label="Guest requests used"
+                  aria-valuemin={0}
+                  aria-valuemax={guestLimit}
+                  aria-valuenow={guestUsed}
+                >
+                  <span
+                    className="sidebar-token-fill"
+                    style={{ width: `${guestUsedPct}%` }}
+                  />
+                </div>
+                {onNavigateAuth && (
                   <button
                     type="button"
-                    className="spatial-activity-row"
-                    onClick={() => {
-                      onStartDeepResearch?.();
-                      closeIfMobile();
-                    }}
+                    className="sidebar-guest-signin-link"
+                    onClick={() => onNavigateAuth('/login')}
                   >
-                    <span className="spatial-activity-row-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <Sparkles size={11} style={{ color: '#60a5fa' }} />
-                      Deep Research Mode
-                    </span>
-                    <span className="spatial-activity-row-meta">Launch</span>
+                    Sign in for full quota
                   </button>
+                )}
+              </section>
+            ))}
 
-                  {recentResearchList.length > 0 ? (
-                    recentResearchList.map((report) => (
-                      <button
-                        key={report.id}
-                        type="button"
-                        className="spatial-activity-row"
-                        onClick={() => {
-                          onSelectResearchReport?.(report);
-                          closeIfMobile();
-                        }}
-                      >
-                        <span className="spatial-activity-row-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                          {report.is_saved && (
-                            <BookmarkCheck size={11} style={{ color: '#60a5fa' }} />
-                          )}
-                          {report.title}
-                        </span>
-                        <span className="spatial-activity-row-meta">
-                          {formatRelativeTime(report.updated_at || report.created_at) || 'View'}
-                        </span>
-                      </button>
-                    ))
-                  ) : (
-                    <div className="spatial-activity-empty">No saved research reports yet.</div>
-                  )}
-                </div>
-              </div>
-            )}
-          </section>
-        </div>
-
-        {/* E. VOICE MODE, SETTINGS & USER PROFILE FOOTER */}
-        <div className="sidebar-bottom">
           <div className="sidebar-quick-tools">
             <button
               type="button"
@@ -719,10 +781,11 @@ export function Sidebar({
                 closeIfMobile();
                 onOpenVoiceMode?.();
               }}
-              title="Open Voice Assistant"
+              title="Voice Mode"
+              aria-label="Voice Mode"
             >
               <Mic size={14} />
-              <span>Voice</span>
+              {!railMode && <span>Voice</span>}
             </button>
 
             <button
@@ -732,10 +795,11 @@ export function Sidebar({
                 closeIfMobile();
                 onOpenSettings?.('account');
               }}
-              title="Open Settings"
+              title="Settings"
+              aria-label="Settings"
             >
               <Settings size={14} />
-              <span>Settings</span>
+              {!railMode && <span>Settings</span>}
             </button>
           </div>
 
@@ -746,41 +810,44 @@ export function Sidebar({
               closeIfMobile();
               onOpenSettings?.('account');
             }}
-            title="Account & Profile Settings"
+            title={isGuest ? 'Guest Visitor — Sign in to save' : currentUser?.full_name || 'Account'}
+            aria-label="User Profile"
           >
             <span className="sidebar-user-avatar">
               <UserAvatar
                 user={currentUser}
                 isGuest={isGuest}
-                size={32}
+                size={railMode ? 28 : 32}
                 imgClassName="sidebar-user-avatar-img"
                 fallbackClassName="sidebar-user-avatar-initials"
               />
             </span>
-            <span className="sidebar-user-meta">
-              <strong>{isGuest ? 'Guest Visitor' : currentUser?.full_name || 'AURA User'}</strong>
-              <span>
-                <span
-                  className={`status-dot ${
-                    isOnline ? 'status-dot--blue' : 'status-dot--warn'
-                  }`}
-                />
-                {isGuest
-                  ? 'Guest Mode · Sign in to save'
-                  : responseMode === 'mock'
-                  ? 'Preview Mode'
-                  : isOnline
-                  ? 'Online'
-                  : backendStatus?.connected
-                  ? 'Connected'
-                  : 'Offline'}
+            {!railMode && (
+              <span className="sidebar-user-meta">
+                <strong>{isGuest ? 'Guest Visitor' : currentUser?.full_name || 'AURA User'}</strong>
+                <span>
+                  <span
+                    className={`status-dot ${
+                      isOnline ? 'status-dot--blue' : 'status-dot--warn'
+                    }`}
+                  />
+                  {isGuest
+                    ? 'Guest Mode · Sign in to save'
+                    : responseMode === 'mock'
+                    ? 'Preview Mode'
+                    : isOnline
+                    ? 'Online'
+                    : backendStatus?.connected
+                    ? 'Connected'
+                    : 'Offline'}
+                </span>
               </span>
-            </span>
+            )}
           </button>
         </div>
 
         {/* Draggable Vertical Resize Divider (Desktop & Tablet) */}
-        {!isCollapsed && (
+        {!railMode && (
           <div
             className={`sidebar-resizer ${isResizing ? 'sidebar-resizer--active' : ''}`}
             role="separator"

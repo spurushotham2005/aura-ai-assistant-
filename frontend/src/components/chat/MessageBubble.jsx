@@ -82,6 +82,38 @@ function formatLanguageLabel(rawClassName = '') {
   return key.charAt(0).toUpperCase() + key.slice(1);
 }
 
+const PROVIDER_DISPLAY_LABELS = {
+  groq: 'Groq',
+  sarvam: 'Sarvam AI',
+  pollinations: 'Pollinations AI',
+};
+
+function formatProviderLabel(rawProvider = '') {
+  const key = String(rawProvider || '').trim().toLowerCase();
+  if (!key || key === 'auto') return '';
+  if (PROVIDER_DISPLAY_LABELS[key]) return PROVIDER_DISPLAY_LABELS[key];
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function formatLatencyLabel(latencyMs) {
+  const ms = Number(latencyMs);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+}
+
+function getDistinctModelChain(modelsUsed) {
+  if (!Array.isArray(modelsUsed) || modelsUsed.length === 0) return [];
+  const chain = [];
+  for (const item of modelsUsed) {
+    const modelName = typeof item === 'string' ? item.trim() : String(item?.model || '').trim();
+    if (!modelName) continue;
+    if (chain[chain.length - 1] !== modelName) {
+      chain.push(modelName);
+    }
+  }
+  return chain;
+}
+
 function extractNodeText(node) {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
   if (Array.isArray(node)) return node.map(extractNodeText).join('');
@@ -306,6 +338,20 @@ export function MessageBubble({
   const isUser = message.role === 'user';
   const agent = message.agent_id ? agentMap[message.agent_id] : null;
   const latencyMs = message.metadata?.latency_ms;
+  const latencyLabel = !isStreaming ? formatLatencyLabel(latencyMs) : '';
+  const actualAgentName =
+    message.metadata?.agent_name ||
+    agent?.name ||
+    (message.agent_id === 'guest' ? 'AURA Guest Chat' : '');
+  const actualProvider = formatProviderLabel(message.metadata?.provider || message.provider || '');
+  const actualModel = String(message.model || '').trim();
+  const modelChain = getDistinctModelChain(message.metadata?.models_used);
+  const switchedModels = modelChain.length > 1;
+  const fallbackUsed = Boolean(message.metadata?.fallback_used);
+  const executionStatus = message.error ? 'Error' : isStreaming ? 'Thinking' : 'Completed';
+  const showMetaStrip = Boolean(
+    actualAgentName || actualProvider || actualModel || latencyLabel || isStreaming || message.error
+  );
 
   const resolveMediaUrl = (rawUrl = '') => {
     const clean = String(rawUrl || '').trim();
@@ -740,9 +786,53 @@ export function MessageBubble({
           <CitationList citations={message.metadata.citations} compact />
         )}
 
-        {!isStreaming && latencyMs ? (
-          <div className="msg-footer-meta">
-            <span>{(latencyMs / 1000).toFixed(2)}s</span>
+        {showMetaStrip ? (
+          <div className="msg-footer-meta msg-meta-strip" aria-label="Execution details">
+            {actualAgentName && (
+              <span className="msg-meta-item">
+                <span className="msg-meta-key">Agent</span>
+                <span className="msg-meta-val">{actualAgentName}</span>
+              </span>
+            )}
+            {actualProvider && (
+              <span className="msg-meta-item">
+                <span className="msg-meta-key">Provider</span>
+                <span className="msg-meta-val">{actualProvider}</span>
+              </span>
+            )}
+            {actualModel && (
+              <span className="msg-meta-item">
+                <span className="msg-meta-key">Model</span>
+                <span className="msg-meta-val msg-meta-model">{actualModel}</span>
+              </span>
+            )}
+            {switchedModels && (
+              <span className="msg-meta-item msg-meta-item--switch" title="Models used during execution">
+                <span className="msg-meta-key">Switched</span>
+                <span className="msg-meta-val msg-meta-model">{modelChain.join(' → ')}</span>
+              </span>
+            )}
+            {!switchedModels && fallbackUsed && (
+              <span className="msg-meta-item msg-meta-item--switch">
+                <span className="msg-meta-val">Fallback</span>
+              </span>
+            )}
+            <span
+              className={`msg-meta-status ${
+                message.error
+                  ? 'msg-meta-status--error'
+                  : isStreaming
+                  ? 'msg-meta-status--active'
+                  : 'msg-meta-status--done'
+              }`}
+            >
+              {executionStatus}
+            </span>
+            {latencyLabel && (
+              <span className="msg-meta-item msg-meta-time">
+                <span className="msg-meta-val">{latencyLabel}</span>
+              </span>
+            )}
           </div>
         ) : null}
       </div>

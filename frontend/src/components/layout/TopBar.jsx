@@ -3,9 +3,6 @@ import { createPortal } from 'react-dom';
 import {
   LogOut,
   Menu,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Settings,
   Shield,
 } from 'lucide-react';
 import { AgentIcon } from '../agents/AgentIcon';
@@ -124,19 +121,6 @@ export function TopBar({
               />
             </div>
 
-            <button
-              type="button"
-              role="menuitem"
-              className="topbar-dropdown-item"
-              onClick={() => {
-                setMenuOpen(false);
-                onOpenSettings?.('account');
-              }}
-            >
-              <Settings size={14} />
-              <span>Settings</span>
-            </button>
-
             {(currentUser.role === 'ADMIN' || currentUser.role === 'SUPER_ADMIN') && (
               <button
                 type="button"
@@ -176,16 +160,13 @@ export function TopBar({
       <div className="topbar-left">
         <button
           type="button"
-          className={`icon-btn topbar-menu-btn ${!sidebarCollapsed ? 'topbar-menu-btn--expanded' : ''}`}
+          className="icon-btn topbar-menu-btn"
           onClick={onToggleSidebar}
-          aria-expanded={!sidebarCollapsed || mobileDrawerOpen}
-          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Toggle sidebar'}
-          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-expanded={mobileDrawerOpen}
+          aria-label={mobileDrawerOpen ? 'Close menu' : 'Open menu'}
+          title={mobileDrawerOpen ? 'Close menu' : 'Open menu'}
         >
-          <Menu size={18} className="topbar-icon-mobile" />
-          <span className="topbar-icon-desktop">
-            {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
-          </span>
+          <Menu size={18} />
         </button>
 
         {showAgentIndicator && (

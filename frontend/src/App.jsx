@@ -5,7 +5,7 @@ import { api, setInMemoryCsrfToken, setUnauthorizedHandler } from './services/ap
 import { streamAuraChat, streamGuestChat } from './services/sse';
 import { useAppRouter } from './services/router';
 import { AuthPages } from './components/auth/AuthPages';
-import { AccountUsageBar, GuestLimitModal, GuestUsageBar } from './components/auth/GuestMode';
+import { GuestLimitModal } from './components/auth/GuestMode';
 import { AmbientBackdrop } from './components/layout/AmbientBackdrop';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
@@ -339,6 +339,16 @@ export default function App() {
   }, []);
 
   const handleOpenVoiceMode = useCallback(({ autoListen = true } = {}) => {
+    const alreadyActive = Boolean(
+      voiceRef.current?.isVoiceModeActive?.() ?? voiceRef.current?.voiceModeActive
+    );
+    if (alreadyActive) {
+      if (popoutTargetRef.current?.win && !popoutTargetRef.current.win.closed) {
+        popoutTargetRef.current.win.focus?.();
+      }
+      setMobileDrawerOpen(false);
+      return;
+    }
     setMobileDrawerOpen(false);
     setSettingsOpen(false);
     setErrorBanner('');
@@ -1289,7 +1299,17 @@ export default function App() {
                 setMessages((prev) =>
                   prev.map((m) =>
                     m.id === tempGuestAssistantId
-                      ? { ...m, model: data.model, statusText: 'AURA is thinking...' }
+                      ? {
+                          ...m,
+                          model: data.model,
+                          metadata: {
+                            ...(m.metadata || {}),
+                            agent_name: data.agent_name || 'AURA Guest Chat',
+                            provider: data.provider || m.metadata?.provider,
+                            routing_mode: data.model_mode || m.metadata?.routing_mode,
+                          },
+                          statusText: 'AURA is thinking...',
+                        }
                       : m
                   )
                 );
@@ -1333,8 +1353,18 @@ export default function App() {
                 }
                 const savedMsg = data.message;
                 if (savedMsg) {
+                  const enrichedGuestMsg = {
+                    ...savedMsg,
+                    metadata: {
+                      ...(savedMsg.metadata || {}),
+                      agent_name: savedMsg.metadata?.agent_name || 'AURA Guest Chat',
+                      provider: data.routing?.provider || savedMsg.provider || savedMsg.metadata?.provider,
+                      fallback_used: Boolean(data.routing?.fallback_used),
+                      latency_ms: data.usage?.latency_ms ?? savedMsg.metadata?.latency_ms,
+                    },
+                  };
                   setMessages((prev) =>
-                    prev.map((m) => (m.id === tempGuestAssistantId ? savedMsg : m))
+                    prev.map((m) => (m.id === tempGuestAssistantId ? enrichedGuestMsg : m))
                   );
                 }
               } else if (eventName === 'error') {
@@ -1514,6 +1544,14 @@ export default function App() {
                         model: data.model,
                         metadata: {
                           ...m.metadata,
+                          agent_name: data.agent_name || m.metadata?.agent_name,
+                          provider: data.provider || m.metadata?.provider,
+                          execution_strategy: data.execution_strategy || m.metadata?.execution_strategy,
+                          routing_mode: data.mode || m.metadata?.routing_mode,
+                          fallback_used: data.fallback_used ?? m.metadata?.fallback_used,
+                          models_used: Array.isArray(data.models_used)
+                            ? data.models_used
+                            : m.metadata?.models_used,
                           type: isImgTask ? 'image_generation' : m.metadata?.type,
                           image_progress: isImgTask ? 6 : m.metadata?.image_progress,
                           image_estimated: isImgTask ? true : m.metadata?.image_estimated,
@@ -1915,6 +1953,9 @@ export default function App() {
               onChangeSidebarWidth={setSidebarWidth}
               currentUser={authSession.user}
               isGuest={isGuest}
+              guestSession={guestSession}
+              accountUsage={accountUsage}
+              onNavigateAuth={navigate}
               onOpenSettings={(tab = 'account') => {
                 if (isGuest) {
                   openGuestFeaturePrompt('settings');
@@ -2153,22 +2194,7 @@ export default function App() {
                       />
                     </Suspense>
                   ) : activeView === 'home' ? (
-                    <SpatialDashboard
-                      showSubtext={workspacePrefs.showDashboardSubtext}
-                      showVoiceCta={workspacePrefs.showVoiceCta}
-                      onPromptCtaClick={focusComposerInput}
-                      onQuickPrompt={(promptText) => {
-                        setInput(promptText);
-                        focusComposerInput();
-                      }}
-                      onStartVoiceMode={() => {
-                        if (isGuest) {
-                          openGuestFeaturePrompt('voice');
-                          return;
-                        }
-                        handleOpenVoiceMode();
-                      }}
-                    />
+                    <SpatialDashboard />
                   ) : isLoadingHistory ? (
                     <div className="welcome-wrap">
                       <div className="typing-indicator">
@@ -2181,22 +2207,7 @@ export default function App() {
                       </div>
                     </div>
                   ) : messages.length === 0 ? (
-                    <SpatialDashboard
-                      showSubtext={workspacePrefs.showDashboardSubtext}
-                      showVoiceCta={workspacePrefs.showVoiceCta}
-                      onPromptCtaClick={focusComposerInput}
-                      onQuickPrompt={(promptText) => {
-                        setInput(promptText);
-                        focusComposerInput();
-                      }}
-                      onStartVoiceMode={() => {
-                        if (isGuest) {
-                          openGuestFeaturePrompt('voice');
-                          return;
-                        }
-                        handleOpenVoiceMode();
-                      }}
-                    />
+                    <SpatialDashboard />
                   ) : (
                     <MessageList
                       messages={messages}
@@ -2218,23 +2229,6 @@ export default function App() {
                       }}
                     />
                   )}
-
-                  {isGuest && showComposerDock ? (
-                    <GuestUsageBar
-                      guestSession={guestSession}
-                      onSignIn={() => navigate('/login')}
-                      onCreateAccount={() => navigate('/register')}
-                    />
-                  ) : authSession.authenticated && accountUsage && showComposerDock ? (
-                    <AccountUsageBar
-                      usage={accountUsage}
-                      isAdmin={
-                        authSession.user?.role === 'ADMIN' ||
-                        authSession.user?.role === 'SUPER_ADMIN'
-                      }
-                      onOpenAdmin={() => navigate('/admin/settings')}
-                    />
-                  ) : null}
 
                   {showComposerDock && (
                     <ComposerDock
