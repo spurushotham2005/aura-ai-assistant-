@@ -2,10 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+# Safe per-connection short-TTL cache (auto-evicted when a DB connection is GC'd).
+_CONFIG_CACHE_TTL_SECONDS = 30.0
+_RESERVATION_PRUNE_INTERVAL_SECONDS = 300.0
+_SESSION_LAST_SEEN_UPDATE_INTERVAL_SECONDS = 300.0
+_CONN_CACHES: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
+
+
+def _get_conn_cache(conn: Any) -> dict[str, Any] | None:
+    try:
+        cache = _CONN_CACHES.get(conn)
+        if cache is None:
+            cache = {}
+            _CONN_CACHES[conn] = cache
+        return cache
+    except TypeError:
+        return None
 
 from app.core.exceptions import AuraError, ForbiddenError, ResourceNotFoundError
 from app.services.security import (
@@ -653,7 +673,8 @@ class AuthRepository:
         async with self.conn.execute(
             """
             SELECT s.id AS s_id, s.user_id AS s_user_id, s.csrf_token_hash AS s_csrf_hash,
-                   s.is_admin_session AS s_admin, s.expires_at AS s_expires_at, s.revoked_at AS s_revoked_at,
+                   s.is_admin_session AS s_admin, s.expires_at AS s_expires_at,
+                   s.revoked_at AS s_revoked_at, s.last_seen_at AS s_last_seen_at,
                    u.*, (u.password_hash IS NOT NULL) AS has_pw_flag
             FROM sessions s
             JOIN users u ON u.id = s.user_id
@@ -680,8 +701,21 @@ class AuthRepository:
             "expires_at": row["s_expires_at"],
         }
 
-        await self.conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (now, row["s_id"]))
-        await self.conn.commit()
+        should_touch_last_seen = True
+        prev_seen_raw = row["s_last_seen_at"]
+        if prev_seen_raw:
+            try:
+                prev_dt = datetime.fromisoformat(str(prev_seen_raw).replace("Z", "+00:00"))
+                if prev_dt.tzinfo is None:
+                    prev_dt = prev_dt.replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - prev_dt).total_seconds() < _SESSION_LAST_SEEN_UPDATE_INTERVAL_SECONDS:
+                    should_touch_last_seen = False
+            except ValueError:
+                should_touch_last_seen = True
+
+        if should_touch_last_seen:
+            await self.conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (now, row["s_id"]))
+            await self.conn.commit()
         return session_dict, user_dict
 
     async def rotate_refresh_session(
@@ -1482,32 +1516,42 @@ class AuthRepository:
         }
 
     async def get_guest_config(self) -> dict[str, Any]:
+        cache = _get_conn_cache(self.conn)
+        now_mono = time.monotonic()
+        if cache is not None:
+            cached = cache.get("guest_cfg")
+            if cached is not None and (now_mono - cached[0]) < _CONFIG_CACHE_TTL_SECONDS:
+                return dict(cached[1])
         async with self.conn.execute(
             "SELECT value_json, updated_at FROM app_settings WHERE key = ?",
             (self.GUEST_SETTINGS_KEY,),
         ) as c:
             row = await c.fetchone()
         if row is None:
-            return {
+            result = {
                 "enabled": self.DEFAULT_GUEST_ENABLED,
                 "request_limit": self.DEFAULT_GUEST_REQUEST_LIMIT,
                 "updated_at": None,
             }
-        try:
-            parsed = json.loads(row["value_json"] or "{}")
-        except json.JSONDecodeError:
-            parsed = {}
-        enabled = bool(parsed.get("enabled", self.DEFAULT_GUEST_ENABLED))
-        try:
-            limit_val = int(parsed.get("request_limit", self.DEFAULT_GUEST_REQUEST_LIMIT))
-        except (TypeError, ValueError):
-            limit_val = self.DEFAULT_GUEST_REQUEST_LIMIT
-        limit_val = max(1, min(100, limit_val))
-        return {
-            "enabled": enabled,
-            "request_limit": limit_val,
-            "updated_at": row["updated_at"],
-        }
+        else:
+            try:
+                parsed = json.loads(row["value_json"] or "{}")
+            except json.JSONDecodeError:
+                parsed = {}
+            enabled = bool(parsed.get("enabled", self.DEFAULT_GUEST_ENABLED))
+            try:
+                limit_val = int(parsed.get("request_limit", self.DEFAULT_GUEST_REQUEST_LIMIT))
+            except (TypeError, ValueError):
+                limit_val = self.DEFAULT_GUEST_REQUEST_LIMIT
+            limit_val = max(1, min(100, limit_val))
+            result = {
+                "enabled": enabled,
+                "request_limit": limit_val,
+                "updated_at": row["updated_at"],
+            }
+        if cache is not None:
+            cache["guest_cfg"] = (now_mono, dict(result))
+        return result
 
     async def update_guest_config(self, *, enabled: bool, request_limit: int) -> dict[str, Any]:
         now = now_iso()
@@ -1524,7 +1568,11 @@ class AuthRepository:
             (self.GUEST_SETTINGS_KEY, payload, now),
         )
         await self.conn.commit()
-        return {"enabled": bool(enabled), "request_limit": safe_limit, "updated_at": now}
+        result = {"enabled": bool(enabled), "request_limit": safe_limit, "updated_at": now}
+        cache = _get_conn_cache(self.conn)
+        if cache is not None:
+            cache["guest_cfg"] = (time.monotonic(), dict(result))
+        return result
 
     async def create_guest_session(
         self,
@@ -1537,7 +1585,7 @@ class AuthRepository:
         guest_id = _new_id()
         now = now_iso()
         safe_limit = max(1, min(100, int(request_limit)))
-        await self.conn.execute(
+        async with self.conn.execute(
             """
             INSERT INTO guest_sessions (
                 id, token_hash, requests_used, request_limit, status, ip_hash, user_agent,
@@ -1545,12 +1593,12 @@ class AuthRepository:
                 created_at, updated_at, last_active_at
             )
             VALUES (?, ?, 0, ?, 'active', ?, ?, 0, NULL, NULL, NULL, NULL, ?, ?, ?)
+            RETURNING *
             """,
             (guest_id, hash_token(raw_token), safe_limit, ip_hash[:128], user_agent[:300], now, now, now),
-        )
-        await self.conn.commit()
-        async with self.conn.execute("SELECT * FROM guest_sessions WHERE id = ?", (guest_id,)) as c:
+        ) as c:
             row = await c.fetchone()
+        await self.conn.commit()
         assert row is not None
         return self._serialize_guest_session(row, effective_limit=safe_limit)
 
@@ -1587,6 +1635,7 @@ class AuthRepository:
         guest_id: str,
         *,
         effective_limit: int,
+        current_guest: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Atomically reserve 1 guest AI request across all providers; returns None if limit reached."""
         now = now_iso()
@@ -1602,15 +1651,12 @@ class AuthRepository:
             WHERE id = ?
               AND status IN ('active', 'exhausted')
               AND requests_used < ?
+            RETURNING *
             """,
             (safe_limit, safe_limit, now, now, guest_id, safe_limit),
         ) as cursor:
-            updated_rows = int(cursor.rowcount or 0)
+            row = await cursor.fetchone()
         await self.conn.commit()
-        if updated_rows != 1:
-            return None
-        async with self.conn.execute("SELECT * FROM guest_sessions WHERE id = ?", (guest_id,)) as c:
-            row = await c.fetchone()
         if row is None:
             return None
         return self._serialize_guest_session(row, effective_limit=safe_limit)
@@ -1765,6 +1811,12 @@ class AuthRepository:
     }
 
     async def get_quota_config(self) -> dict[str, Any]:
+        cache = _get_conn_cache(self.conn)
+        now_mono = time.monotonic()
+        if cache is not None:
+            cached = cache.get("quota_cfg")
+            if cached is not None and (now_mono - cached[0]) < _CONFIG_CACHE_TTL_SECONDS:
+                return dict(cached[1])
         async with self.conn.execute(
             "SELECT value_json, updated_at FROM app_settings WHERE key = ?",
             (self.QUOTA_SETTINGS_KEY,),
@@ -1788,7 +1840,7 @@ class AuthRepository:
                 v = int(self.DEFAULT_QUOTA_CONFIG[key])
             return max(min_v, min(max_v, v))
 
-        return {
+        result = {
             "enabled": bool(parsed.get("enabled", self.DEFAULT_QUOTA_CONFIG["enabled"])),
             "user_daily_tokens": _int_val("user_daily_tokens", 100, 50_000_000),
             "user_monthly_tokens": _int_val("user_monthly_tokens", 100, 500_000_000),
@@ -1799,6 +1851,9 @@ class AuthRepository:
             "research_token_reserve": _int_val("research_token_reserve", 100, 100_000),
             "updated_at": updated_at,
         }
+        if cache is not None:
+            cache["quota_cfg"] = (now_mono, dict(result))
+        return result
 
     async def update_quota_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         current = await self.get_quota_config()
@@ -1824,7 +1879,11 @@ class AuthRepository:
             (self.QUOTA_SETTINGS_KEY, json.dumps(merged), now),
         )
         await self.conn.commit()
-        return {**merged, "updated_at": now}
+        result = {**merged, "updated_at": now}
+        cache = _get_conn_cache(self.conn)
+        if cache is not None:
+            cache["quota_cfg"] = (time.monotonic(), dict(result))
+        return result
 
     async def get_user_quota_override(self, user_id: str) -> dict[str, Any] | None:
         async with self.conn.execute(
@@ -1881,15 +1940,98 @@ class AuthRepository:
             "updated_at": now,
         }
 
-    async def _prune_stale_reservations(self) -> None:
+    async def _prune_stale_reservations(self, *, force: bool = False) -> None:
+        cache = _get_conn_cache(self.conn)
+        now_mono = time.monotonic()
+        if not force and cache is not None:
+            last_prune = float(cache.get("last_res_prune") or 0.0)
+            if last_prune > 0.0 and (now_mono - last_prune) < _RESERVATION_PRUNE_INTERVAL_SECONDS:
+                return
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
         await self.conn.execute("DELETE FROM quota_reservations WHERE created_at < ?", (cutoff,))
         await self.conn.commit()
+        if cache is not None:
+            cache["last_res_prune"] = now_mono
 
-    async def get_user_usage_summary(self, user_id: str, role: str = "USER") -> dict[str, Any]:
+    async def get_user_usage_summary(
+        self,
+        user_id: str,
+        role: str = "USER",
+        *,
+        include_by_provider: bool = True,
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+        async def _fetch_agg() -> Any:
+            async with self.conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(prompt_tokens), 0) AS total_prompt,
+                    COALESCE(SUM(completion_tokens), 0) AS total_completion,
+                    COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= ?), 0) AS daily_tokens,
+                    COALESCE(SUM(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= ?), 0) AS monthly_tokens,
+                    COUNT(*) AS total_requests,
+                    COUNT(*) FILTER (WHERE created_at >= ?) AS daily_requests,
+                    COUNT(*) FILTER (WHERE created_at >= ?) AS monthly_requests
+                FROM ai_usage_logs
+                WHERE user_id = ?
+                """,
+                (day_start, month_start, day_start, month_start, user_id),
+            ) as c:
+                return await c.fetchone()
+
+        async def _fetch_reserved() -> Any:
+            async with self.conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(reserved_tokens) FILTER (WHERE created_at >= ?), 0) AS daily_reserved,
+                    COALESCE(SUM(reserved_tokens) FILTER (WHERE created_at >= ?), 0) AS monthly_reserved
+                FROM quota_reservations
+                WHERE user_id = ?
+                """,
+                (day_start, month_start, user_id),
+            ) as c:
+                return await c.fetchone()
+
+        async def _fetch_by_provider() -> list[dict[str, Any]]:
+            if not include_by_provider:
+                return []
+            async with self.conn.execute(
+                """
+                SELECT provider,
+                       COUNT(*) AS requests,
+                       COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                       COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens
+                FROM ai_usage_logs
+                WHERE user_id = ? AND created_at >= ?
+                GROUP BY provider
+                ORDER BY total_tokens DESC
+                """,
+                (user_id, month_start),
+            ) as c:
+                return [
+                    {
+                        "provider": r["provider"],
+                        "requests": int(r["requests"] or 0),
+                        "prompt_tokens": int(r["prompt_tokens"] or 0),
+                        "completion_tokens": int(r["completion_tokens"] or 0),
+                        "total_tokens": int(r["total_tokens"] or 0),
+                    }
+                    for r in await c.fetchall()
+                ]
+
         await self._prune_stale_reservations()
-        cfg = await self.get_quota_config()
-        override = await self.get_user_quota_override(user_id)
+        cfg, override, agg, res_row, by_provider = await asyncio.gather(
+            self.get_quota_config(),
+            self.get_user_quota_override(user_id),
+            _fetch_agg(),
+            _fetch_reserved(),
+            _fetch_by_provider(),
+        )
         is_admin_role = role in ("ADMIN", "SUPER_ADMIN")
 
         exempt = False
@@ -1908,65 +2050,6 @@ class AuthRepository:
             if (override is not None and override["monthly_token_limit"] is not None)
             else (cfg["admin_monthly_tokens"] if is_admin_role else cfg["user_monthly_tokens"])
         )
-
-        now = datetime.now(timezone.utc)
-        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
-
-        async with self.conn.execute(
-            """
-            SELECT
-                COALESCE(SUM(prompt_tokens), 0) AS total_prompt,
-                COALESCE(SUM(completion_tokens), 0) AS total_completion,
-                COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens,
-                COALESCE(SUM(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= ?), 0) AS daily_tokens,
-                COALESCE(SUM(prompt_tokens + completion_tokens) FILTER (WHERE created_at >= ?), 0) AS monthly_tokens,
-                COUNT(*) AS total_requests,
-                COUNT(*) FILTER (WHERE created_at >= ?) AS daily_requests,
-                COUNT(*) FILTER (WHERE created_at >= ?) AS monthly_requests
-            FROM ai_usage_logs
-            WHERE user_id = ?
-            """,
-            (day_start, month_start, day_start, month_start, user_id),
-        ) as c:
-            agg = await c.fetchone()
-
-        async with self.conn.execute(
-            """
-            SELECT
-                COALESCE(SUM(reserved_tokens) FILTER (WHERE created_at >= ?), 0) AS daily_reserved,
-                COALESCE(SUM(reserved_tokens) FILTER (WHERE created_at >= ?), 0) AS monthly_reserved
-            FROM quota_reservations
-            WHERE user_id = ?
-            """,
-            (day_start, month_start, user_id),
-        ) as c:
-            res_row = await c.fetchone()
-
-        async with self.conn.execute(
-            """
-            SELECT provider,
-                   COUNT(*) AS requests,
-                   COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-                   COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
-                   COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens
-            FROM ai_usage_logs
-            WHERE user_id = ? AND created_at >= ?
-            GROUP BY provider
-            ORDER BY total_tokens DESC
-            """,
-            (user_id, month_start),
-        ) as c:
-            by_provider = [
-                {
-                    "provider": r["provider"],
-                    "requests": int(r["requests"] or 0),
-                    "prompt_tokens": int(r["prompt_tokens"] or 0),
-                    "completion_tokens": int(r["completion_tokens"] or 0),
-                    "total_tokens": int(r["total_tokens"] or 0),
-                }
-                for r in await c.fetchall()
-            ]
 
         daily_used = int(agg["daily_tokens"] or 0) if agg else 0
         monthly_used = int(agg["monthly_tokens"] or 0) if agg else 0
@@ -2022,7 +2105,7 @@ class AuthRepository:
         feature: str = "chat",
     ) -> str | None:
         """Atomically check quota across all providers and insert a temporary reservation row."""
-        summary = await self.get_user_usage_summary(user_id, role)
+        summary = await self.get_user_usage_summary(user_id, role, include_by_provider=False)
         if not summary["enabled"] or summary["exempt"]:
             return ""
         reserve_amt = max(1, int(estimated_tokens))

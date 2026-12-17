@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
+import time
+import uuid
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.agents.orchestrator import AuraOrchestrator
@@ -141,12 +144,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
+    perf_logger = logging.getLogger("aura.perf")
+
+    @app.middleware("http")
+    async def request_timing_middleware(request: Request, call_next):
+        req_id = (request.headers.get("x-request-id") or "").strip()[:48] or uuid.uuid4().hex[:12]
+        request.state.request_id = req_id
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        response.headers["X-Request-ID"] = req_id
+        response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.1f}"
+        if request.url.path.startswith("/api/"):
+            perf_logger.info(
+                "req_id=%s method=%s path=%s status=%d ttfb_or_total_ms=%.1f",
+                req_id,
+                request.method,
+                request.url.path,
+                response.status_code,
+                elapsed_ms,
+            )
+        return response
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["X-Request-ID", "X-Response-Time-Ms"],
     )
 
     register_exception_handlers(app)

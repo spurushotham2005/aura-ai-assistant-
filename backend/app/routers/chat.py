@@ -134,6 +134,7 @@ async def chat_stream(
         )
 
     async def event_generator():
+        reservation_released = False
         try:
             async for ev in orchestrator.handle_chat_stream(
                 repo=repo,
@@ -151,6 +152,7 @@ async def chat_stream(
             ):
                 if ev.event == "done":
                     await auth_repo.release_token_reservation(reservation_id)
+                    reservation_released = True
                     acct_usage = await auth_repo.get_user_usage_summary(
                         current_user["id"],
                         str(current_user.get("role") or "USER"),
@@ -159,7 +161,8 @@ async def chat_stream(
                 else:
                     yield _format_sse(ev.event, ev.data)
         finally:
-            await auth_repo.release_token_reservation(reservation_id)
+            if not reservation_released:
+                await auth_repo.release_token_reservation(reservation_id)
 
     return StreamingResponse(
         event_generator(),

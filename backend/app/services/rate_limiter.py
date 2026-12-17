@@ -485,38 +485,46 @@ class PersistentAuthRateLimiter:
         window_seconds: int,
         detail_label: str | None = None,
     ) -> None:
-        """Persistent sliding-reset rate limiter for OTP, password reset, registration, and Admin endpoints."""
+        """Single-round-trip atomic sliding-reset rate limiter for OTP, password reset, guest, and Admin endpoints."""
         now = self._now()
+        cutoff = now - max(1, int(window_seconds))
         bkey = f"rl:{bucket}:{key}"
-        async with self._transaction(lock_keys=[bkey]) as conn:
-            row = await self._reset_if_expired_window(
-                conn,
-                await self._fetch_bucket(conn, bkey),
-                window_seconds=window_seconds,
-                now=now,
+        sql = """
+            INSERT INTO auth_rate_limits (
+                bucket_key, window_started_at, attempt_count, in_flight_count,
+                blocked_until, violation_count, challenge_required, last_attempt_at
             )
-            count = int(row.get("attempt_count") or 0) if row else 0
-            if count >= max_requests:
-                retry_after = max(1, math.ceil(float(row["window_started_at"]) + window_seconds - now))
-                label = detail_label or bucket.replace("_", " ")
-                raise AuraError(
-                    f"Too many requests for {label}. Please wait {retry_after} seconds and try again.",
-                    code="RATE_LIMIT_EXCEEDED",
-                    status_code=429,
-                    details={"retry_after_seconds": retry_after},
-                    headers={"Retry-After": str(retry_after)},
-                )
-
-            await conn.execute(
-                """
-                INSERT INTO auth_rate_limits (
-                    bucket_key, window_started_at, attempt_count, in_flight_count,
-                    blocked_until, violation_count, challenge_required, last_attempt_at
-                )
-                VALUES (?, ?, 1, 0, NULL, 0, 0, ?)
-                ON CONFLICT(bucket_key) DO UPDATE SET
-                    attempt_count = auth_rate_limits.attempt_count + 1,
-                    last_attempt_at = excluded.last_attempt_at
-                """,
-                (bkey, row["window_started_at"] if row else now, now),
+            VALUES (?, ?, 1, 0, NULL, 0, 0, ?)
+            ON CONFLICT(bucket_key) DO UPDATE SET
+                window_started_at = CASE
+                    WHEN auth_rate_limits.window_started_at <= ? THEN excluded.window_started_at
+                    ELSE auth_rate_limits.window_started_at
+                END,
+                attempt_count = CASE
+                    WHEN auth_rate_limits.window_started_at <= ? THEN 1
+                    ELSE auth_rate_limits.attempt_count + 1
+                END,
+                last_attempt_at = excluded.last_attempt_at
+            RETURNING attempt_count, window_started_at
+        """
+        params = (bkey, now, now, cutoff, cutoff)
+        if getattr(self.db, "is_postgres", False):
+            async with self.db.conn.execute(sql, params) as cursor:
+                row = await cursor.fetchone()
+        else:
+            async with self._lock:
+                conn = await self._get_conn()
+                async with conn.execute(sql, params) as cursor:
+                    row = await cursor.fetchone()
+        count = int(row["attempt_count"] or 0) if row is not None else 1
+        win_start = float(row["window_started_at"] or now) if row is not None else now
+        if count > max_requests:
+            retry_after = max(1, math.ceil(win_start + window_seconds - now))
+            label = detail_label or bucket.replace("_", " ")
+            raise AuraError(
+                f"Too many requests for {label}. Please wait {retry_after} seconds and try again.",
+                code="RATE_LIMIT_EXCEEDED",
+                status_code=429,
+                details={"retry_after_seconds": retry_after},
+                headers={"Retry-After": str(retry_after)},
             )

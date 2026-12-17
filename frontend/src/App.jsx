@@ -1261,6 +1261,7 @@ export default function App() {
 
       let pendingGuestDelta = '';
       let guestRafId = null;
+      let flushedFirstGuestToken = false;
       const flushGuestTokens = () => {
         guestRafId = null;
         if (!pendingGuestDelta) return;
@@ -1325,7 +1326,10 @@ export default function App() {
                 const delta = data.delta || '';
                 if (delta) {
                   pendingGuestDelta += delta;
-                  if (guestRafId === null && typeof window !== 'undefined' && window.requestAnimationFrame) {
+                  if (!flushedFirstGuestToken) {
+                    flushedFirstGuestToken = true;
+                    flushGuestTokens();
+                  } else if (guestRafId === null && typeof window !== 'undefined' && window.requestAnimationFrame) {
                     guestRafId = window.requestAnimationFrame(flushGuestTokens);
                   } else if (guestRafId === null) {
                     flushGuestTokens();
@@ -1479,6 +1483,7 @@ export default function App() {
 
     let pendingDelta = '';
     let rafTokenId = null;
+    let flushedFirstToken = false;
     const flushPendingUiTokens = () => {
       rafTokenId = null;
       if (!pendingDelta) return;
@@ -1598,7 +1603,10 @@ export default function App() {
               if (delta) {
                 voiceRef.current?.feedStreamingSpeech(delta);
                 pendingDelta += delta;
-                if (rafTokenId === null && typeof window !== 'undefined' && window.requestAnimationFrame) {
+                if (!flushedFirstToken) {
+                  flushedFirstToken = true;
+                  flushPendingUiTokens();
+                } else if (rafTokenId === null && typeof window !== 'undefined' && window.requestAnimationFrame) {
                   rafTokenId = window.requestAnimationFrame(flushPendingUiTokens);
                 } else if (rafTokenId === null) {
                   flushPendingUiTokens();

@@ -577,17 +577,21 @@ class AuraOrchestrator:
         async def _none_conv() -> dict[str, Any] | None:
             return None
 
-        existing_conv, explicit_attached_docs, history = await asyncio.gather(
+        t_db_init = time.perf_counter()
+        existing_conv, explicit_attached_docs, conv_docs_prefetched, history = await asyncio.gather(
             repo.get_conversation(conversation_id, user_id=user_id) if conversation_id else _none_conv(),
             repo.get_documents_by_ids(document_ids, user_id=user_id) if document_ids else _empty_docs(),
+            repo.list_documents(user_id=user_id, conversation_id=conversation_id)
+            if (conversation_id and not document_ids)
+            else _empty_docs(),
             repo.list_messages(conversation_id, user_id=user_id, limit=100) if conversation_id else _empty_msgs(),
         )
         attached_docs = list(explicit_attached_docs)
-        if not attached_docs and conversation_id:
-            conv_docs = await repo.list_documents(user_id=user_id, conversation_id=conversation_id)
-            doc_ids = [d["id"] for d in conv_docs if d.get("conversation_id") == conversation_id][:3]
+        if not attached_docs and conv_docs_prefetched:
+            doc_ids = [d["id"] for d in conv_docs_prefetched if d.get("conversation_id") == conversation_id][:3]
             if doc_ids:
                 attached_docs = await repo.get_documents_by_ids(doc_ids, user_id=user_id)
+        db_init_ms = (time.perf_counter() - t_db_init) * 1000.0
 
         explicit_attached_images = [
             d for d in explicit_attached_docs if str(d.get("mime_type") or "").lower().startswith("image/")
@@ -1095,6 +1099,19 @@ class AuraOrchestrator:
                     )
 
             latency_ms = int((time.perf_counter() - started) * 1000)
+            logger.info(
+                "perf | conv=%s | agent=%s | provider=%s | model=%s | strategy=%s | db_init_ms=%.1f | ttft_ms=%s | total_ms=%d | prompt_tok=%d | comp_tok=%d",
+                conversation_id,
+                primary_agent.definition.id,
+                effective_provider,
+                effective_model,
+                plan.strategy,
+                db_init_ms,
+                locals().get("stream_ttft_ms"),
+                latency_ms,
+                prompt_tokens or estimated_prompt_tokens,
+                completion_tokens,
+            )
             self.provider_router.health.record_model_success(
                 effective_model,
                 latency_ms=latency_ms,
@@ -1322,6 +1339,14 @@ class AuraOrchestrator:
                 yield AgentEvent(event="token", data={"delta": answer[idx : idx + 24]})
 
             latency_ms = int((time.perf_counter() - started) * 1000)
+            logger.info(
+                "perf | conv=%s | agent=conversational | provider=pollinations | model=%s | strategy=unified_vision | total_ms=%d | prompt_tok=%d | comp_tok=%d",
+                conversation_id,
+                vision["model"],
+                latency_ms,
+                int(vision.get("prompt_tokens") or 0),
+                int(vision.get("completion_tokens") or 0),
+            )
             self.provider_router.health.record_model_success(
                 vision["model"],
                 latency_ms=latency_ms,

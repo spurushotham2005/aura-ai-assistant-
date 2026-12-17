@@ -37,6 +37,9 @@ class JinaSearchService:
         self.settings = settings
         self._transport = transport
         self._request_times: deque[float] = deque()
+        self._search_cache: dict[tuple[str, int, str, bool], tuple[float, list[dict[str, Any]]]] = {}
+        self._cache_ttl_seconds = 120.0
+        self._cache_max_entries = 64
 
     @property
     def is_configured(self) -> bool:
@@ -72,12 +75,19 @@ class JinaSearchService:
         if not self.is_configured:
             raise SearchNotConfiguredError()
 
-        self._enforce_rate_limit()
-
         capped_results = max(
             1,
             min(8, int(max_results or self.settings.max_search_results)),
         )
+        cache_key = (cleaned_query.lower(), capped_results, search_depth, bool(include_raw_content))
+        if self._transport is None:
+            now_mono = time.monotonic()
+            cached = self._search_cache.get(cache_key)
+            if cached is not None and (now_mono - cached[0]) < self._cache_ttl_seconds:
+                return [dict(item) for item in cached[1]]
+
+        self._enforce_rate_limit()
+
         effective_timeout = max(
             5.0,
             float(timeout_seconds) if timeout_seconds is not None and timeout_seconds > 0 else 12.0,
@@ -156,7 +166,14 @@ class JinaSearchService:
             )
 
         normalized.sort(key=lambda r: -float(r.get("score") or 0.0))
-        return normalized[:capped_results]
+        final_results = normalized[:capped_results]
+        if self._transport is None and final_results:
+            now_mono = time.monotonic()
+            if len(self._search_cache) >= self._cache_max_entries:
+                oldest_key = min(self._search_cache, key=lambda k: self._search_cache[k][0])
+                self._search_cache.pop(oldest_key, None)
+            self._search_cache[cache_key] = (now_mono, [dict(item) for item in final_results])
+        return final_results
 
 
 # Backwards-compatible alias for earlier imports

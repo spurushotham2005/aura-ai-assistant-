@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -125,16 +126,18 @@ async def start_guest_session(
             }
 
     ip_addr, ua = extract_client_meta(request)
-    await limiter.check_rate_limit(
-        "guest_start",
-        ip_addr or "local",
-        max_requests=10,
-        window_seconds=3600,
-        detail_label="guest session creation",
-    )
     ip_hash = _guest_ip_hash(ip_addr)
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-    recent_from_ip = await auth_repo.count_recent_guest_sessions_by_ip(ip_hash, since_iso=since_iso)
+    _rl, recent_from_ip = await asyncio.gather(
+        limiter.check_rate_limit(
+            "guest_start",
+            ip_addr or "local",
+            max_requests=10,
+            window_seconds=3600,
+            detail_label="guest session creation",
+        ),
+        auth_repo.count_recent_guest_sessions_by_ip(ip_hash, since_iso=since_iso),
+    )
     if recent_from_ip >= 12:
         raise AuraError(
             "Too many guest sessions started from this network today. Please sign in or create a free account.",
@@ -403,23 +406,26 @@ async def guest_chat_stream(
             total_tokens = prompt_tokens + completion_tokens
             latency_ms = int((time.perf_counter() - started) * 1000)
 
-            await auth_repo.record_guest_usage(
-                guest_id=guest_id,
-                provider=effective_provider,
-                model=effective_model,
-                total_tokens=total_tokens,
-            )
-            await auth_repo.log_ai_usage(
-                user_id=None,
-                conversation_id=None,
-                agent_id="guest",
-                provider=effective_provider,
-                model=effective_model,
-                feature="guest_chat",
-                success=True,
-                latency_ms=latency_ms,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
+            await asyncio.gather(
+                auth_repo.record_guest_usage(
+                    guest_id=guest_id,
+                    provider=effective_provider,
+                    model=effective_model,
+                    total_tokens=total_tokens,
+                ),
+                auth_repo.log_ai_usage(
+                    user_id=None,
+                    conversation_id=None,
+                    agent_id="guest",
+                    provider=effective_provider,
+                    model=effective_model,
+                    feature="guest_chat",
+                    success=True,
+                    latency_ms=latency_ms,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                ),
+                return_exceptions=True,
             )
 
             yield _format_sse(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from typing import Any
 
 import httpx
@@ -16,6 +17,21 @@ from app.core.exceptions import (
 
 JINA_SEARCH_ENDPOINT = "https://s.jina.ai/"
 JINA_READER_ENDPOINT = "https://r.jina.ai/"
+
+# Reuse keep-alive HTTPS connections per running event loop to eliminate repeated TLS handshakes.
+_LOOP_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _get_shared_jina_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _LOOP_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=45.0),
+            follow_redirects=True,
+        )
+        _LOOP_CLIENTS[loop] = client
+    return client
 
 
 async def post_jina_json(
@@ -51,8 +67,12 @@ async def post_jina_json(
 
     for attempt in range(max_retries + 1):
         try:
-            async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
-                response = await client.post(endpoint_url, json=payload, headers=headers)
+            if transport is not None:
+                async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
+                    response = await client.post(endpoint_url, json=payload, headers=headers)
+            else:
+                client = _get_shared_jina_client()
+                response = await client.post(endpoint_url, json=payload, headers=headers, timeout=timeout)
         except httpx.TimeoutException as exc:
             last_exc = exc
             if attempt < max_retries:
